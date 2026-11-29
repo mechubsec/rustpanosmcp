@@ -25,15 +25,15 @@ fastrand = "2"
 futures-util = "0.3"
 getrandom = "0.4"
 http = "1"
-mecmcp-audit = { version = "0.34.0", git = "https://github.com/mechubsec/mecmcp", tag = "v0.34.0" }
-mecmcp-auth = { version = "0.34.0", git = "https://github.com/mechubsec/mecmcp", tag = "v0.34.0" }
-mecmcp-changeset = { version = "0.34.0", git = "https://github.com/mechubsec/mecmcp", tag = "v0.34.0" }
-mecmcp-inventory = { version = "0.34.0", git = "https://github.com/mechubsec/mecmcp", tag = "v0.34.0" }
-mecmcp-policy = { version = "0.34.0", git = "https://github.com/mechubsec/mecmcp", tag = "v0.34.0" }
-mecmcp-redact = { version = "0.34.0", git = "https://github.com/mechubsec/mecmcp", tag = "v0.34.0" }
-mecmcp-runtime = { version = "0.34.0", git = "https://github.com/mechubsec/mecmcp", tag = "v0.34.0" }
-mecmcp-secret = { version = "0.34.0", git = "https://github.com/mechubsec/mecmcp", tag = "v0.34.0" }
-mecmcp-transport = { version = "0.34.0", git = "https://github.com/mechubsec/mecmcp", tag = "v0.34.0" }
+mecmcp-audit = { version = "0.36.0", git = "https://github.com/mechubsec/mecmcp", tag = "v0.36.0" }
+mecmcp-auth = { version = "0.36.0", git = "https://github.com/mechubsec/mecmcp", tag = "v0.36.0" }
+mecmcp-changeset = { version = "0.36.0", git = "https://github.com/mechubsec/mecmcp", tag = "v0.36.0" }
+mecmcp-inventory = { version = "0.36.0", git = "https://github.com/mechubsec/mecmcp", tag = "v0.36.0" }
+mecmcp-policy = { version = "0.36.0", git = "https://github.com/mechubsec/mecmcp", tag = "v0.36.0" }
+mecmcp-redact = { version = "0.36.0", git = "https://github.com/mechubsec/mecmcp", tag = "v0.36.0" }
+mecmcp-runtime = { version = "0.36.0", git = "https://github.com/mechubsec/mecmcp", tag = "v0.36.0" }
+mecmcp-secret = { version = "0.36.0", git = "https://github.com/mechubsec/mecmcp", tag = "v0.36.0" }
+mecmcp-transport = { version = "0.36.0", git = "https://github.com/mechubsec/mecmcp", tag = "v0.36.0" }
 quick-xml = "0.42"
 reqwest = { version = "0.13", default-features = false, features = ["form", "rustls-no-provider", "stream"] }
 rmcp = { version = "3", default-features = false }
