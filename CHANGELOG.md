@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Moved the `mecmcp-*` crates from `v0.27.0` to `v0.34.0` and axum-server
+- Moved the `mecmcp-*` crates from `v0.27.0` to `v0.36.0` and axum-server
   from 0.8 to 0.9, so the graph resolves one axum-server (mecmcp 0.34 uses
   0.9). The HTTP caller context is now built with mecmcp's
   `CallerCtx::from(&TokenEntry)`: a token carrying `device_selectors` addresses
