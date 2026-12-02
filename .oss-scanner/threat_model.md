@@ -28,7 +28,7 @@ Out of scope: the `mecmcp-*` crates consumed by git tag (report those upstream a
 
 ## How to exercise it
 - `cargo test --workspace --locked` runs unit and integration tests, including local HTTPS mock-firewall tests (trust success and refusal, header and form behaviour, oversized and slow responses, cancellation, concurrency, job polling) and full MCP tool calls. No real firewall or network is needed.
-- `fuzz/` holds cargo-fuzz targets for bearer and digest parsing, token-store JSON, PAN-OS response XML, candidate XML and XPath validation. The harnesses can be compiled and run if a nightly toolchain is available.
+- `fuzz/` holds cargo-fuzz targets for bearer and digest parsing, token-store JSON, PAN-OS response XML, candidate XML and XPath validation. They are not buildable in the offline scanner image (no nightly toolchain or cargo-fuzz, and `fuzz/` dependencies are not fetched), so review them by reading.
 - The binary runs with `--help`; `config/*.example.json` shows inventory and token formats. Mock-server tests in `rust-panosmcp-core` are the best driver for exercising the client end to end.
 
 ## How you rate severity
