@@ -17,6 +17,8 @@ allow = [
     "ISC",
     "MIT",
     "NCSA",
+    # foldhash (serde_json 1.0.157 -> foldhash), permissive and OSI-approved; root deny.toml allows it too.
+    "Zlib",
     "Unicode-3.0",
 ]
 
