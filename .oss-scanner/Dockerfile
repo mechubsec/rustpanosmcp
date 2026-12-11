@@ -1,5 +1,5 @@
-# Matches rust-toolchain.toml (1.100.0); a different toolchain would make rustup download one.
-FROM rust:1.100.0-trixie
+# Matches rust-toolchain.toml (1.100.1); a different toolchain would make rustup download one.
+FROM rust:1.100.1-trixie
 
 ENV DEBIAN_FRONTEND=noninteractive
 
