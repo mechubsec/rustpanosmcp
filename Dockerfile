@@ -10,7 +10,7 @@
 # the registry 2026-08-24.
 # Source of libgcc-s1 only; the runtime is base-nossl, which lacks it. Keep it
 # ahead of the builder so the runtime stays the last FROM.
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2 AS libgcc
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS libgcc
 
 FROM rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS builder
 
@@ -46,7 +46,7 @@ RUN triplet="$(gcc -dumpmachine | sed 's/-pc-/-/')" \
 # Digests have no version ordering and must be validated by resolving the tag
 # against the registry (docker pull gcr.io/distroless/base-nossl-debian13:nonroot),
 # never by comparing hashes or by matching sibling repos.
-FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5
+FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:a6d287ece9070d33e24682f426e24c95f3ee30ca5a5ffc0826d6be87aba0441b
 
 ARG VERSION=0.2.0
 ARG VCS_REF=unknown
