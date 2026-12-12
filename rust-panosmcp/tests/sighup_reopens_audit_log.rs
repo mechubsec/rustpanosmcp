@@ -154,6 +154,7 @@ fn spawn_with_stderr(
 fn install_crypto_provider() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        #[allow(deprecated)] // rustls ring provider deprecated; see #313
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }

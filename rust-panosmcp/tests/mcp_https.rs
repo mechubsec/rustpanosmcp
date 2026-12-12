@@ -86,6 +86,7 @@ async fn result_json(
 
 #[tokio::test]
 async fn all_read_tools_reach_mock_https_and_mutating_op_is_refused() {
+    #[allow(deprecated)] // rustls ring provider deprecated; see #313
     let _ = rustls::crypto::ring::default_provider().install_default();
     let directory = tempfile::tempdir().expect("temporary test directory");
     let CertifiedKey { cert, signing_key } =

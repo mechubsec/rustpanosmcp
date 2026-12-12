@@ -69,6 +69,7 @@ struct MockHttps {
 
 impl MockHttps {
     async fn start() -> Self {
+        #[allow(deprecated)] // rustls ring provider deprecated; see #313
         let _ = rustls::crypto::ring::default_provider().install_default();
         let directory = tempfile::tempdir().expect("temporary mock directory");
         let CertifiedKey { cert, signing_key } =

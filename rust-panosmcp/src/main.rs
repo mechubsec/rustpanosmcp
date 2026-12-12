@@ -413,6 +413,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 run_id = %config.run_id,
                 "SSDF evidence pipeline enabled"
             );
+            #[allow(deprecated)] // rustls ring provider deprecated; see #313
             let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
             let transport = std::sync::Arc::new(
                 mecmcp_transport::evidence_transport::EvidenceHttpTransport::new(
@@ -471,6 +472,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let address = SocketAddr::new(ip, cli.port);
                 let listener_tls = match (cli.tls_cert.as_deref(), cli.tls_key.as_deref()) {
                     (Some(cert), Some(key)) => {
+                        #[allow(deprecated)] // rustls ring provider deprecated; see #313
                         let provider =
                             std::sync::Arc::new(rustls::crypto::ring::default_provider());
                         Some(mecmcp_transport::tls::load(cert, key, provider)?)
