@@ -256,6 +256,8 @@ fn ensure_audit_hmac_key(path: &std::path::Path) -> Result<(), Box<dyn std::erro
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Explicit install: never rely on rustls auto-selecting a provider.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let cli = Cli::parse();
 
     if let Some(key_path) = cli.audit_hmac_key_file.as_deref() {
@@ -413,8 +415,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 run_id = %config.run_id,
                 "SSDF evidence pipeline enabled"
             );
-            #[allow(deprecated)] // rustls ring provider deprecated; see #313
-            let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+            let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
             let transport = std::sync::Arc::new(
                 mecmcp_transport::evidence_transport::EvidenceHttpTransport::new(
                     cli.evidence.ca_file(),
@@ -472,9 +473,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let address = SocketAddr::new(ip, cli.port);
                 let listener_tls = match (cli.tls_cert.as_deref(), cli.tls_key.as_deref()) {
                     (Some(cert), Some(key)) => {
-                        #[allow(deprecated)] // rustls ring provider deprecated; see #313
                         let provider =
-                            std::sync::Arc::new(rustls::crypto::ring::default_provider());
+                            std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
                         Some(mecmcp_transport::tls::load(cert, key, provider)?)
                     }
                     (None, None) => None,

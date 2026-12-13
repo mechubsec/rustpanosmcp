@@ -363,8 +363,7 @@ async fn native_tls_listener_completes_authenticated_mcp_initialize() {
     fs::write(&cert_path, &cert_pem).expect("certificate");
     fs::write(&key_path, issued.signing_key.serialize_pem()).expect("private key");
     make_private(&key_path);
-    #[allow(deprecated)] // rustls ring provider deprecated; see #313
-    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let tls = mecmcp_transport::tls::load(&cert_path, &key_path, provider).expect("listener TLS");
 
     let probe = tokio::net::TcpListener::bind(("127.0.0.1", 0))
