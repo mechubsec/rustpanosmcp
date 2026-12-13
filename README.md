@@ -40,6 +40,21 @@ scripts/                # release, matrix, fuzz, and benchmark gates
 
 ### Installation
 
+#### Install with your agent
+
+Paste this into Claude Code, Codex, Hermes or another coding agent. It follows
+[guides/agent-install.md](guides/agent-install.md) from the latest release tag,
+verifies the release, and asks before it runs anything:
+
+```text
+Install rustpanosmcp from https://github.com/mechubsec/rustpanosmcp by following guides/agent-install.md in its latest release tag. Verify the release before installing, ask me where to run it, which PAN-OS firewalls or Panorama it can reach and what access it gets, and show me every command before you run it.
+```
+
+The agent never needs a secret in chat: you write the inventory, API-key and
+token files yourself.
+
+#### Manual install
+
 Choose one of three install paths:
 
 #### Release tarball (Linux x86_64)
