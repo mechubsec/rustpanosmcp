@@ -43,7 +43,7 @@ axum = "0.8"
 axum-server = { workspace = true }
 hex = "0.4"
 mecmcp-audit = { workspace = true, features = ["test-util"] }
-rcgen = "0.14"
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs", "pem"] }
 tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
 

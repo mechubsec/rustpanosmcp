@@ -551,8 +551,7 @@ impl PanosClient {
 }
 
 fn build_http_client(config: &DeviceConfig) -> Result<Client> {
-    #[allow(deprecated)] // rustls ring provider deprecated; see #313
-    let provider = rustls::crypto::ring::default_provider();
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
     let _ = provider.clone().install_default();
     let provider = Arc::new(provider);
     let mut builder = Client::builder()

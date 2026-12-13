@@ -46,7 +46,7 @@ zeroize.workspace = true
 mecmcp-transport = { workspace = true, features = ["test-util"] }
 # Test-only: the shared CLI refusal fixtures live behind `test-util`.
 mecmcp-runtime = { workspace = true, features = ["test-util"] }
-rcgen = "0.14"
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs", "pem"] }
 reqwest.workspace = true
 rmcp = { workspace = true, features = ["client", "server", "transport-io", "transport-streamable-http-client-reqwest"] }
 tempfile = "3"
