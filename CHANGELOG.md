@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-20
+
 ### Documentation
 
 - README: `Install with your agent` prompt and `guides/agent-install.md` (verified, user-approved install steps for an AI agent). The guide resolves the latest release tag at run time, so it carries no version to bump; it reaches a release tag only from the next release.
@@ -36,6 +38,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Container images are published for `linux/amd64` and `linux/arm64`, so Apple
   Silicon pulls a native image instead of failing with `no matching manifest`
   (mechubsec/rustjunosmcp#648). Each platform builds on its own native runner.
+- Dependency and CI updates, including mecmcp v0.36.0 (#301), rustix 1.1.6
+  (RUSTSEC-2026-0486, #280) and ignoring RUSTSEC-2026-0543 (chrono
+  unmaintained) in `cargo deny` (#291).
+
+### Security
+
+- Dependency advisory fixes: url 2.5.9 and cookie 0.18.3 (RUSTSEC-2026-0592,
+  RUSTSEC-2026-0594, #299), curve25519-dalek 5.1.0 (RUSTSEC-2026-0620, #300),
+  and yanked `pin-project-lite` (#303), `serde` and `serde_json` (#308)
+  replaced in both lockfiles.
+- Added an OSS Scanner build and `THREAT_MODEL.md` (#302).
 
 ## [0.17.1] - 2026-11-10
 
