@@ -12,6 +12,42 @@
 
 > **Unofficial / community project.** This is an independent community project and does not claim affiliation with or endorsement by Palo Alto Networks. Product names and trademarks are used only to identify the systems with which the software interoperates.
 
+rust-panosmcp is a Model Context Protocol (MCP) server for Palo Alto Networks
+PAN-OS firewalls. It registers 28 tools, of which 17 are read-only: device
+facts, running and candidate configuration, rule and object listings, HA,
+license, content and software status, security-policy match tests and log
+queries. The other 11 cover the change lifecycle: staging, inspecting, approving,
+applying and committing. See the [MCP tools reference](#mcp-tools-reference) for
+the full list.
+
+**Panorama support is read-only visibility.** Three tools read from Panorama:
+`list_panorama_device_groups`, `list_panorama_templates` and
+`get_panorama_push_status`, which reports the status of a push job. No tool
+starts a push (commit-all).
+
+**Guardrails**
+
+- Per-token device and tool scopes. A wildcard `*` scope reaches 16 tools: not
+  the 11 write-path tools, and not `query_panos_logs`, which must be named
+  explicitly like them.
+- Structured audit log, one event per tool call (file, journald or both).
+- Changes go through a change set: plan, then approval by a second principal
+  (self-approval is refused, and the approver's token must be `human`), then
+  apply. Apply reverts if an action fails. The candidate is then validated and
+  committed, or discarded. `--lab-mode` waives the second approver and is for
+  labs only.
+- stdio carries no caller identity, so a stdio session cannot approve a change
+  set. Use the authenticated HTTP transport for anything that writes.
+
+**Shortest working setup:** read-only over stdio with Docker. Write an
+inventory from [config/devices.example.json](config/devices.example.json),
+export the firewall API key as an environment variable, and run the image as
+shown in [Run with Docker (stdio)](#run-with-docker-stdio). Other paths:
+[agent-assisted install](#install-with-your-agent),
+[release tarball](#release-tarball-linux-x86_64), [LXC](#lxc-debian-13),
+[Docker / GHCR](#docker--ghcr) over HTTP, and
+[build from source](#build-from-source).
+
 The repository contains the v0.18.0 release: a bearer-protected server with structured audit logging, guarded PAN-OS candidate configuration lifecycle, and hardened release packaging, with authentication and auditing provided by the shared [`mecmcp-auth`](https://github.com/mechubsec/mecmcp) and [`mecmcp-audit`](https://github.com/mechubsec/mecmcp) crates.
 
 The project goal is a small, fast, production-oriented server with the same
@@ -196,7 +232,7 @@ docker run --rm -i \
   -e PANOS_DEMO_API_KEY \
   -v "$PWD/devices.json:/etc/rust-panosmcp/devices.json:ro" \
   -v "$PWD/state:/var/lib/rust-panosmcp" \
-  ghcr.io/mechubsec/rustpanosmcp:0.15.0 \
+  ghcr.io/mechubsec/rustpanosmcp:0.18.0 \
   --transport stdio
 ```
 
@@ -263,71 +299,16 @@ security defaults. Phase 1 inventory and firewall TLS details remain in
 
 ## Status
 
-Phase 1 implemented validated inventory and secret providers, strict HTTPS with
-system roots/custom CA/exact leaf pinning, pooled async PAN-OS XML API calls,
-typed errors, timeouts, cancellation, output caps, and a per-device semaphore.
-Phase 2 added digest-only bearer tokens, exact device/tool scopes, atomic
-inventory/token reload, TLS Streamable HTTP, Host/Origin validation, bounded
-request bodies, IP/token rate limits, and audit-safe request tracing. Both
-transports share the same 28 tools described in [MCP tools
-reference](#mcp-tools-reference) below; wildcard `*` token scopes reach only
-the 17 read-only ones (`list_devices`, `gather_device_facts`,
-`execute_panos_op`, `get_panos_config`, `list_panos_entries`,
-`get_panos_entry_digest`, `list_panorama_device_groups`,
-`list_panorama_templates`, `get_panorama_push_status`,
-`list_panos_rulebase_entries`, `get_panos_ha_state`, `get_panos_license_info`,
-`get_panos_content_status`, `get_panos_feed_status`, `get_panos_software_status`,
-`test_panos_security_policy_match`, `query_panos_logs`); the 11
-lifecycle/change tools must be named explicitly.
+v0.18.0, pre-1.0. All 28 tools, including the Panorama read tools, are
+implemented and registered on both transports. The phase-by-phase history
+(phases 1 to 4 and the v0.2 to v0.3 releases) is in
+[docs/STATUS_HISTORY.md](docs/STATUS_HISTORY.md); release notes are in
+[CHANGELOG.md](CHANGELOG.md).
 
-Phase 3 adds opt-in candidate fingerprints, narrow XPath policy, PAN-OS config
-locks, per-device serialization, stage/diff/full validation, admin-scoped
-partial commit/revert, job reconciliation, and structured mutation audit. Write
-tools require explicit token scopes; `*` remains read-only.
-
-Phase 4 adds a digest-pinned non-root distroless image, hardened systemd unit,
-read-only deployment guidance, PAN-OS release-family matrix, five parser fuzz
-targets, byte-reproducible archives, security/runbook documentation, and
-published Rust/Python measurements.
-
-v0.2 adds persistent multi-action change sets, token-specific XPath/action
-grants and expiry, canonical-endpoint serialization, and independent approval
-bound to the exact owner/device/fingerprint/action digest. Approved sets apply
-under one PAN-OS config lock and automatically admin-revert if a later action
-fails. They then use the existing diff, full-validation, commit, or discard
-lifecycle. See [docs/V0.2_CHANGE_SETS.md](docs/V0.2_CHANGE_SETS.md).
-
-v0.2.1 makes PAN-OS configuration-lock release a confirmed state transition:
-commit/discard records clear `config_lock_held` only after the device accepts
-unlock, while a failed unlock is persisted as `indeterminate` for explicit
-reconciliation. It also records the default-trusted TLS and lab rollout
-evidence in [docs/V0.2.1_ACCEPTANCE.md](docs/V0.2.1_ACCEPTANCE.md).
-
-v0.2.2 updates the maintained Rust dependency graph and GitHub Actions while
-preserving the v0.2.1 PAN-OS tool, authorization, inventory, and mutation-state
-interfaces. The published release and guarded lab rollout evidence is in
-[docs/V0.2.2_ACCEPTANCE.md](docs/V0.2.2_ACCEPTANCE.md). Multi-vsys, HA, and
-Panorama work remains deferred.
-
-v0.3.0 moves authentication onto the shared
-[`mecmcp-auth`](https://github.com/mechubsec/mecmcp) crate, retiring this
-repository's own token, store, and token-file implementations in favour of one
-shared, separately tested crate. The PAN-OS tool surface, authorization scopes,
-inventory, and mutation-state interfaces are unchanged. Two operator-visible
-changes: `tokens.json` must be mode 0600 or the server refuses to start, and the
-on-disk envelope version is now preserved on write so a file this release touches
-stays readable by the previous one. See [CHANGELOG.md](CHANGELOG.md) for the
-upgrade steps.
-
-The full HTTPS mock, MCP end-to-end, and explicitly configured `panosvm` lab
-firewall acceptance suites pass. Phase 1 is complete; the reproducible evidence
-is recorded in [docs/PHASE1_ACCEPTANCE.md](docs/PHASE1_ACCEPTANCE.md).
-
-Phase 2 acceptance evidence is recorded in
-[docs/PHASE2_ACCEPTANCE.md](docs/PHASE2_ACCEPTANCE.md). Configuration mutation
-acceptance is in [docs/PHASE3_ACCEPTANCE.md](docs/PHASE3_ACCEPTANCE.md), with
-operator requirements in [docs/PHASE3_OPERATIONS.md](docs/PHASE3_OPERATIONS.md).
-Phase 4 release evidence is in
+Acceptance evidence is in [docs/PHASE1_ACCEPTANCE.md](docs/PHASE1_ACCEPTANCE.md),
+[docs/PHASE2_ACCEPTANCE.md](docs/PHASE2_ACCEPTANCE.md),
+[docs/PHASE3_ACCEPTANCE.md](docs/PHASE3_ACCEPTANCE.md) (with operator
+requirements in [docs/PHASE3_OPERATIONS.md](docs/PHASE3_OPERATIONS.md)) and
 [docs/PHASE4_ACCEPTANCE.md](docs/PHASE4_ACCEPTANCE.md). Production deployment,
 rotation, backup/recovery, and upgrades are covered by
 [docs/OPERATIONS.md](docs/OPERATIONS.md); see also
@@ -723,5 +704,5 @@ Licensed under [MIT](LICENSE).
     <img src="docs/assets/mechub-mark-light.svg" width="28" alt="">
   </picture><br>
   <sub><code>a mechub project</code> · deterministic decides · the model explains · a human approves<br>
-  <a href="https://github.com/fastrevmd-lab">github.com/fastrevmd-lab</a></sub>
+  <a href="https://github.com/mechubsec">github.com/mechubsec</a></sub>
 </p>
