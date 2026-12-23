@@ -1,7 +1,8 @@
 # PAN-OS compatibility
 
 The v0.1 XML API surface targets standalone firewalls in the PAN-OS 10.2,
-11.1, 11.2, 12.1, and 12.2 release families. Panorama, commit-all, multi-vsys,
+11.1, 11.2, 12.1, and 12.2 release families. Panorama
+support is limited to three read-only tools; commit-all, multi-vsys,
 and HA-aware behavior remain out of scope. Vendor support status and model
 support change independently; operators must confirm both before deploying.
 
