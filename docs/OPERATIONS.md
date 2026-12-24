@@ -104,6 +104,8 @@ systemd drop-in that replaces `ExecStart` with explicit `--tls-cert`,
 the packaged loopback/plaintext listener through host networking or a port
 forward.
 
+After renewing the pair, send the service a SIGHUP; no restart is needed.
+
 ```bash
 systemctl daemon-reload
 systemctl enable --now rust-panosmcp
@@ -125,6 +127,7 @@ possible. In the lab, certbot and its mode-0600 Cloudflare credential live on
 the Proxmox host; the deploy hook `scripts/deploy-lab-certificate.sh` validates the
 chain, hostname, and key pair before using `pct push` to atomically replace the
 certificate on the lab LXC. A failed service restart restores the previous pair.
+The hook restarts the service, but a SIGHUP now loads the new pair without one.
 
 Test issuance and deployment separately:
 

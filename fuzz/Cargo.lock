@@ -853,8 +853,8 @@ dependencies = [
 
 [[package]]
 name = "mecmcp-audit"
-version = "0.36.0"
-source = "git+https://github.com/mechubsec/mecmcp?tag=v0.36.0#8fb19706d784e609b70f5a3c8ef31f252892f3a4"
+version = "0.41.0"
+source = "git+https://github.com/mechubsec/mecmcp?tag=v0.41.0#1686feb95e6c351474426d08f775effd904a0dc6"
 dependencies = [
  "base64",
  "chrono",
@@ -883,8 +883,8 @@ dependencies = [
 
 [[package]]
 name = "mecmcp-auth"
-version = "0.36.0"
-source = "git+https://github.com/mechubsec/mecmcp?tag=v0.36.0#8fb19706d784e609b70f5a3c8ef31f252892f3a4"
+version = "0.41.0"
+source = "git+https://github.com/mechubsec/mecmcp?tag=v0.41.0#1686feb95e6c351474426d08f775effd904a0dc6"
 dependencies = [
  "arc-swap",
  "chrono",
@@ -902,8 +902,8 @@ dependencies = [
 
 [[package]]
 name = "mecmcp-changeset"
-version = "0.36.0"
-source = "git+https://github.com/mechubsec/mecmcp?tag=v0.36.0#8fb19706d784e609b70f5a3c8ef31f252892f3a4"
+version = "0.41.0"
+source = "git+https://github.com/mechubsec/mecmcp?tag=v0.41.0#1686feb95e6c351474426d08f775effd904a0dc6"
 dependencies = [
  "async-trait",
  "getrandom 0.4.3",
@@ -927,8 +927,8 @@ dependencies = [
 
 [[package]]
 name = "mecmcp-inventory"
-version = "0.36.0"
-source = "git+https://github.com/mechubsec/mecmcp?tag=v0.36.0#8fb19706d784e609b70f5a3c8ef31f252892f3a4"
+version = "0.41.0"
+source = "git+https://github.com/mechubsec/mecmcp?tag=v0.41.0#1686feb95e6c351474426d08f775effd904a0dc6"
 dependencies = [
  "mecmcp-secret",
  "serde",
@@ -941,8 +941,8 @@ dependencies = [
 
 [[package]]
 name = "mecmcp-policy"
-version = "0.36.0"
-source = "git+https://github.com/mechubsec/mecmcp?tag=v0.36.0#8fb19706d784e609b70f5a3c8ef31f252892f3a4"
+version = "0.41.0"
+source = "git+https://github.com/mechubsec/mecmcp?tag=v0.41.0#1686feb95e6c351474426d08f775effd904a0dc6"
 dependencies = [
  "globset",
  "quick-xml",
@@ -952,8 +952,8 @@ dependencies = [
 
 [[package]]
 name = "mecmcp-redact"
-version = "0.36.0"
-source = "git+https://github.com/mechubsec/mecmcp?tag=v0.36.0#8fb19706d784e609b70f5a3c8ef31f252892f3a4"
+version = "0.41.0"
+source = "git+https://github.com/mechubsec/mecmcp?tag=v0.41.0#1686feb95e6c351474426d08f775effd904a0dc6"
 dependencies = [
  "hmac",
  "quick-xml",
@@ -965,8 +965,8 @@ dependencies = [
 
 [[package]]
 name = "mecmcp-secret"
-version = "0.36.0"
-source = "git+https://github.com/mechubsec/mecmcp?tag=v0.36.0#8fb19706d784e609b70f5a3c8ef31f252892f3a4"
+version = "0.41.0"
+source = "git+https://github.com/mechubsec/mecmcp?tag=v0.41.0#1686feb95e6c351474426d08f775effd904a0dc6"
 dependencies = [
  "rustix",
  "thiserror",
@@ -981,9 +981,9 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "metrics"
-version = "0.24.6"
+version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89550ee9f79e88fef3119de263694973a8adb26c21d75322164fb8c493039fe2"
+checksum = "eb1b882a87a42420c952fbb7173ff4fa5d380b51eb26c95bf77435811201db7a"
 dependencies = [
  "portable-atomic",
  "rapidhash",

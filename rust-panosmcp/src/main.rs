@@ -475,7 +475,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     (Some(cert), Some(key)) => {
                         let provider =
                             std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-                        Some(mecmcp_transport::tls::load(cert, key, provider)?)
+                        let (tls, reloader) =
+                            mecmcp_transport::load_tls_reloadable(cert, key, None, provider)?;
+                        // Its own SIGHUP listener, so it runs whatever else is configured to reload.
+                        mecmcp_runtime::signals::install_hup_handler(move || {
+                            match reloader.reload() {
+                                Ok(()) => tracing::info!("listener TLS certificate reloaded"),
+                                Err(error) => {
+                                    tracing::error!(%error, "listener TLS certificate reload failed; keeping the previous one");
+                                }
+                            }
+                        })?;
+                        Some(tls)
                     }
                     (None, None) => None,
                     _ => unreachable!("CLI refusal matrix validated the TLS pair"),
