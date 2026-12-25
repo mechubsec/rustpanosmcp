@@ -1444,19 +1444,23 @@ impl PanosService {
         audit.meta("operation_id", input.operation_id.clone());
         let result = async {
             validate_fingerprint(&input.expected_candidate_fingerprint)?;
-            let mut record = self
+            let record = self
                 .mutations
                 .record(&input.operation_id, owner, &input.device)
                 .await?;
-            if record.state != LifecycleState::Staged {
-                return Err(policy("operation_id", "operation is not in staged state"));
-            }
+            require_staged(&record)?;
             let client = self.client(&input.device)?;
             require_operation_policy(&record, &client)?;
             let _guard = self
                 .mutations
                 .device_guard(&client.mutation_lock_key(), &cancellation)
                 .await?;
+            // Another call may have moved the operation on while this one waited.
+            let mut record = self
+                .mutations
+                .record(&input.operation_id, owner, &input.device)
+                .await?;
+            require_staged(&record)?;
             let current = candidate_fingerprint(&client, CancellationToken::new()).await?;
             require_operation_fingerprint(&input, &record, &current)?;
             let response = client
@@ -1535,16 +1539,11 @@ impl PanosService {
         let mut direct_commit_refused = false;
         let result = async {
         validate_fingerprint(&input.expected_candidate_fingerprint)?;
-        let mut record = self
+        let record = self
             .mutations
             .record(&input.operation_id, owner, &input.device)
             .await?;
-        if record.state != LifecycleState::Validated {
-            return Err(policy(
-                "operation_id",
-                "operation must validate successfully before commit",
-            ));
-        }
+        require_validated(&record)?;
 
         // An operation with no change_set_id came from stage_config directly,
         // not from create_change_set / approve_change_set / apply_change_set --
@@ -1583,6 +1582,24 @@ impl PanosService {
         }
         let policy = require_policy(&client)?.clone();
         require_operation_policy(&record, &client)?;
+        // Held from here until the worker has recorded the outcome, so the
+        // candidate checked below is the candidate PAN-OS commits. Without it a
+        // discard and a new stage could replace the approved content in between.
+        // A cancelled request detaches once the device is free, but stops here if
+        // it would have to queue: nothing has been sent yet.
+        let lock_key = client.mutation_lock_key();
+        let uncancelled = CancellationToken::new();
+        let guard = tokio::select! {
+            biased;
+            guard = self.mutations.device_guard(&lock_key, &uncancelled) => guard?,
+            () = cancellation.cancelled() => return Err(PanosMcpError::Cancelled),
+        };
+        // Another call may have moved the operation on while this one waited.
+        let mut record = self
+            .mutations
+            .record(&input.operation_id, owner, &input.device)
+            .await?;
+        require_validated(&record)?;
         let current = candidate_fingerprint(&client, CancellationToken::new()).await?;
         require_operation_fingerprint(&input, &record, &current)?;
         record.state = LifecycleState::Committing;
@@ -1622,17 +1639,16 @@ impl PanosService {
 
         let coordinator = self.mutations.clone();
         let evidence = self.evidence.clone();
-        let owner = owner.to_owned();
         let operation_id = record.id.clone();
         let (sender, receiver) = oneshot::channel();
         tokio::spawn(async move {
             let result =
                 commit_worker(
+                guard,
                 coordinator,
                 client,
                 policy.admin,
                 record,
-                &owner,
                 attribution,
                 evidence,
             )
@@ -1684,23 +1700,11 @@ impl PanosService {
         audit.meta("operation_id", input.operation_id.clone());
         let result = async {
         validate_fingerprint(&input.expected_candidate_fingerprint)?;
-        let mut record = self
+        let record = self
             .mutations
             .record(&input.operation_id, owner, &input.device)
             .await?;
-        if matches!(
-            record.state,
-            LifecycleState::Validating
-                | LifecycleState::Committing
-                | LifecycleState::Committed
-                | LifecycleState::Discarded
-                | LifecycleState::Indeterminate
-        ) {
-            return Err(policy(
-                "operation_id",
-                "operation cannot be discarded in its current state",
-            ));
-        }
+        require_discardable(&record)?;
         let client = self.client(&input.device)?;
         let policy = require_policy(&client)?.clone();
         require_operation_policy(&record, &client)?;
@@ -1708,6 +1712,12 @@ impl PanosService {
             .mutations
             .device_guard(&client.mutation_lock_key(), &cancellation)
             .await?;
+        // Another call may have moved the operation on while this one waited.
+        let mut record = self
+            .mutations
+            .record(&input.operation_id, owner, &input.device)
+            .await?;
+        require_discardable(&record)?;
         let current = candidate_fingerprint(&client, CancellationToken::new()).await?;
         require_operation_fingerprint(&input, &record, &current)?;
         let command = format!(
@@ -1886,17 +1896,14 @@ fn commit_command(record: &OperationRecord, attribution: &Attribution, admin: &s
 }
 
 async fn commit_worker(
+    _device_guard: tokio::sync::OwnedMutexGuard<()>,
     coordinator: Arc<ChangesetCoordinator>,
     client: Arc<PanosClient>,
     admin: String,
     mut record: OperationRecord,
-    _owner: &str,
     attribution: Attribution,
     evidence: Option<Arc<mecmcp_audit::recorder::EvidenceRecorder>>,
 ) -> Result<CommitOutput> {
-    let guard = coordinator
-        .device_guard(&client.mutation_lock_key(), &CancellationToken::new())
-        .await?;
     let command = commit_command(&record, &attribution, &admin);
 
     // PAN-OS commits here rather than through `ChangesetCoordinator::commit_operation`,
@@ -1998,7 +2005,6 @@ async fn commit_worker(
         })
     }
     .await;
-    drop(guard);
     let commit_succeeded = result
         .as_ref()
         .is_ok_and(|output| output.succeeded == Some(true));
@@ -2066,6 +2072,40 @@ async fn commit_worker(
 
     coordinator.update(record.clone()).await?;
     result
+}
+
+fn require_staged(record: &OperationRecord) -> Result<()> {
+    if record.state == LifecycleState::Staged {
+        return Ok(());
+    }
+    Err(policy("operation_id", "operation is not in staged state"))
+}
+
+fn require_validated(record: &OperationRecord) -> Result<()> {
+    if record.state == LifecycleState::Validated {
+        return Ok(());
+    }
+    Err(policy(
+        "operation_id",
+        "operation must validate successfully before commit",
+    ))
+}
+
+fn require_discardable(record: &OperationRecord) -> Result<()> {
+    if matches!(
+        record.state,
+        LifecycleState::Validating
+            | LifecycleState::Committing
+            | LifecycleState::Committed
+            | LifecycleState::Discarded
+            | LifecycleState::Indeterminate
+    ) {
+        return Err(policy(
+            "operation_id",
+            "operation cannot be discarded in its current state",
+        ));
+    }
+    Ok(())
 }
 
 fn require_policy(client: &PanosClient) -> Result<&crate::inventory::MutationPolicy> {
