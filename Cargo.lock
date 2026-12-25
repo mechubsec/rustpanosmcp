@@ -2094,7 +2094,7 @@ dependencies = [
 
 [[package]]
 name = "rust-panosmcp"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "arc-swap",
  "axum",
@@ -2130,7 +2130,7 @@ dependencies = [
 
 [[package]]
 name = "rust-panosmcp-auth"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "chrono",
  "mecmcp-auth",
@@ -2141,7 +2141,7 @@ dependencies = [
 
 [[package]]
 name = "rust-panosmcp-core"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "async-trait",
  "axum",
