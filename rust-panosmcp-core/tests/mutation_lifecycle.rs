@@ -63,6 +63,11 @@ struct MockState {
     /// comparison, but still a real PAN-OS pending change (Percy F2,
     /// MEC-533).
     pending_changes_override: Option<bool>,
+    /// Holds back the reply to the next candidate read, to keep one call busy
+    /// inside its device section while another arrives.
+    delay_next_get: std::time::Duration,
+    /// Holds back the reply to the next commit request.
+    delay_next_commit: std::time::Duration,
 }
 
 async fn api(
@@ -73,7 +78,14 @@ async fn api(
     let action = form.get("action").map(String::as_str);
     let command = form.get("cmd").map(String::as_str).unwrap_or_default();
     if request_type == Some("config") && action == Some("get") {
-        let candidate = state.lock().expect("state").candidate.clone();
+        let (candidate, delay) = {
+            let mut state = state.lock().expect("state");
+            (
+                state.candidate.clone(),
+                std::mem::take(&mut state.delay_next_get),
+            )
+        };
+        tokio::time::sleep(delay).await;
         // Real PAN-OS `get` (candidate) carries `total`/`count` on `<result>`
         // and a `code` attribute on `<response>` that `show` does not (Percy
         // F1, MEC-533) -- differing deliberately from the `show` envelope
@@ -98,8 +110,9 @@ async fn api(
         ));
     }
     if request_type == Some("config") && action == Some("set") {
+        let element = form.get("element").cloned().unwrap_or_default();
         state.lock().expect("state").candidate =
-            "<config><shared><address><entry name=\"phase3\"><ip-netmask>192.0.2.3</ip-netmask></entry></address></shared></config>".to_owned();
+            format!("<config><shared><address>{element}</address></shared></config>");
         return success("<result><msg>set complete</msg></result>");
     }
     if request_type == Some("config") && action == Some("delete") {
@@ -128,8 +141,12 @@ async fn api(
         return success("<result><job>101</job></result>");
     }
     if request_type == Some("commit") && action == Some("partial") {
-        state.lock().expect("state").commit_requests += 1;
-        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        let delay = {
+            let mut state = state.lock().expect("state");
+            state.commit_requests += 1;
+            std::mem::take(&mut state.delay_next_commit)
+        };
+        tokio::time::sleep(delay.max(std::time::Duration::from_millis(30))).await;
         return success("<result><job>102</job></result>");
     }
     if command.contains("<show><jobs><id>101</id>") {
@@ -216,6 +233,8 @@ async fn fixture_with_options(
         lock_release_fails,
         commit_requests: 0,
         pending_changes_override: None,
+        delay_next_get: std::time::Duration::ZERO,
+        delay_next_commit: std::time::Duration::ZERO,
     }));
     let app = Router::new()
         .route("/api/", post(api))
@@ -1599,4 +1618,335 @@ async fn second_service_on_the_same_state_file_is_refused() {
         second.is_err(),
         "a second PanosService must not be able to open the same state file while the first is live"
     );
+}
+
+const HELD_BACK: std::time::Duration = std::time::Duration::from_millis(400);
+
+fn address_action(name: &str) -> ChangeSetAction {
+    ChangeSetAction {
+        action: StageAction::Set,
+        xpath: "/config/shared/address".to_owned(),
+        element: Some(format!(
+            "<entry name=\"{name}\"><ip-netmask>192.0.2.9</ip-netmask></entry>"
+        )),
+        destructive_confirmation: None,
+        move_position: None,
+        move_destination: None,
+    }
+}
+
+fn stage_unapproved(expected_candidate_fingerprint: String) -> StageConfigInput {
+    let action = address_action("unapproved");
+    StageConfigInput {
+        device: "mock-fw".to_owned(),
+        expected_candidate_fingerprint,
+        action: action.action,
+        xpath: action.xpath,
+        element: action.element,
+        destructive_confirmation: None,
+        move_position: None,
+        move_destination: None,
+    }
+}
+
+/// Apply an approved change set (direct commit off) and return the operation
+/// with the fingerprint of the clean candidate it started from.
+async fn applied_change_set(fixture: &Fixture) -> (OperationInput, String) {
+    let device = || "mock-fw".to_owned();
+    let clean = fixture
+        .service
+        .candidate_fingerprint(
+            CandidateFingerprintInput { device: device() },
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .expect("fingerprint")
+        .candidate_fingerprint;
+    let planned = fixture
+        .service
+        .create_change_set(
+            CreateChangeSetInput {
+                device: device(),
+                expected_candidate_fingerprint: clean.clone(),
+                actions: vec![address_action("approved")],
+            },
+            None,
+            "token-a",
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .expect("plan");
+    let applied = fixture
+        .service
+        .apply_change_set(
+            ApplyChangeSetInput {
+                device: device(),
+                change_set_id: planned.change_set_id,
+                expected_digest: planned.digest,
+                expected_candidate_fingerprint: clean.clone(),
+            },
+            None,
+            "token-a",
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .expect("apply");
+    let operation = OperationInput {
+        device: device(),
+        operation_id: applied.operation_id,
+        expected_candidate_fingerprint: applied.candidate_fingerprint,
+    };
+    (operation, clean)
+}
+
+async fn validated_change_set(fixture: &Fixture) -> (OperationInput, String) {
+    let (operation, clean) = applied_change_set(fixture).await;
+    fixture
+        .service
+        .validate_candidate(operation.clone(), "token-a", None, CancellationToken::new())
+        .await
+        .expect("validate");
+    (operation, clean)
+}
+
+/// A commit that is still checking the candidate must keep the device to
+/// itself, or a discard and a stage swap the approved content underneath it.
+#[tokio::test]
+async fn commit_keeps_the_device_from_its_candidate_check_onwards() {
+    let _serial = AUDIT_SERIAL.lock().await;
+    let fixture = fixture_with_options(false, false, false, true).await;
+    let (operation, clean) = validated_change_set(&fixture).await;
+
+    fixture.state.lock().expect("state").delay_next_get = HELD_BACK;
+    let commit = tokio::spawn({
+        let (service, operation) = (fixture.service.clone(), operation.clone());
+        async move {
+            service
+                .commit_candidate(operation, "token-a", None, CancellationToken::new())
+                .await
+        }
+    });
+    tokio::time::sleep(HELD_BACK / 4).await;
+    let discarded = fixture
+        .service
+        .discard_candidate(operation, "token-a", None, CancellationToken::new())
+        .await;
+    let staged = fixture
+        .service
+        .stage_config(
+            stage_unapproved(clean),
+            "token-a",
+            None,
+            None,
+            CancellationToken::new(),
+        )
+        .await;
+
+    let committed = commit.await.expect("commit task").expect("commit");
+    assert_eq!(committed.succeeded, Some(true));
+    assert!(discarded.is_err(), "discarded a commit in progress");
+    assert!(staged.is_err(), "staged over a commit in progress");
+    let running = fixture.state.lock().expect("state").running.clone();
+    assert!(running.contains("\"approved\""), "{running}");
+}
+
+/// The same three calls with no help from the mock's timing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parallel_discard_stage_and_commit_never_commit_unapproved_content() {
+    let _serial = AUDIT_SERIAL.lock().await;
+    for _ in 0..40 {
+        let fixture = fixture_with_options(false, false, false, true).await;
+        let (operation, clean) = validated_change_set(&fixture).await;
+        let service = fixture.service.clone();
+        let input = operation.clone();
+        let discard = tokio::spawn(async move {
+            service
+                .discard_candidate(input, "token-a", None, CancellationToken::new())
+                .await
+        });
+        tokio::task::yield_now().await;
+        let service = fixture.service.clone();
+        let stage = tokio::spawn(async move {
+            service
+                .stage_config(
+                    stage_unapproved(clean),
+                    "token-a",
+                    None,
+                    None,
+                    CancellationToken::new(),
+                )
+                .await
+        });
+        let service = fixture.service.clone();
+        let commit = tokio::spawn(async move {
+            service
+                .commit_candidate(operation, "token-a", None, CancellationToken::new())
+                .await
+        });
+        let (discard, stage, commit) = tokio::join!(discard, stage, commit);
+        let discarded = discard.expect("discard task").is_ok();
+        let _ = stage.expect("stage task");
+        let committed = commit.expect("commit task").is_ok();
+
+        assert!(
+            discarded != committed,
+            "exactly one of discard and commit may win: {discarded} {committed}"
+        );
+        let running = fixture.state.lock().expect("state").running.clone();
+        assert!(!running.contains("unapproved"), "{running}");
+    }
+}
+
+#[tokio::test]
+async fn a_second_commit_of_the_same_operation_never_reaches_the_firewall() {
+    let _serial = AUDIT_SERIAL.lock().await;
+    let fixture = fixture_with_options(false, false, false, true).await;
+    let (operation, _) = validated_change_set(&fixture).await;
+
+    fixture.state.lock().expect("state").delay_next_get = HELD_BACK;
+    let commit = || {
+        fixture.service.commit_candidate(
+            operation.clone(),
+            "token-a",
+            None,
+            CancellationToken::new(),
+        )
+    };
+    let (first, second) = tokio::join!(commit(), commit());
+
+    assert!(first.is_ok() != second.is_ok(), "{first:?} {second:?}");
+    assert_eq!(fixture.state.lock().expect("state").commit_requests, 1);
+    let persisted = persisted_operation(&fixture, &operation.operation_id);
+    assert_eq!(persisted["state"], "committed");
+}
+
+/// A validate that queued behind a discard must not bring the operation back.
+#[tokio::test]
+async fn validate_does_not_revive_an_operation_discarded_while_it_waited() {
+    let _serial = AUDIT_SERIAL.lock().await;
+    let fixture = fixture_with_options(false, false, false, true).await;
+    let (operation, _) = applied_change_set(&fixture).await;
+
+    fixture.state.lock().expect("state").delay_next_get = HELD_BACK;
+    let discard = fixture.service.discard_candidate(
+        operation.clone(),
+        "token-a",
+        None,
+        CancellationToken::new(),
+    );
+    let validate = async {
+        tokio::time::sleep(HELD_BACK / 4).await;
+        fixture
+            .service
+            .validate_candidate(operation.clone(), "token-a", None, CancellationToken::new())
+            .await
+    };
+    let (discarded, validated) = tokio::join!(discard, validate);
+
+    discarded.expect("discard");
+    let refused = validated.expect_err("validated a discarded operation");
+    assert!(refused.to_string().contains("staged state"), "{refused}");
+    let persisted = persisted_operation(&fixture, &operation.operation_id);
+    assert_eq!(persisted["state"], "discarded");
+}
+
+/// A discard that waited must be judged on the state the first one left.
+#[tokio::test]
+async fn a_second_discard_that_waited_is_refused() {
+    let _serial = AUDIT_SERIAL.lock().await;
+    let fixture = fixture_with_options(false, false, false, true).await;
+    let (operation, _) = applied_change_set(&fixture).await;
+
+    fixture.state.lock().expect("state").delay_next_get = HELD_BACK;
+    let discard = || {
+        fixture.service.discard_candidate(
+            operation.clone(),
+            "token-a",
+            None,
+            CancellationToken::new(),
+        )
+    };
+    let (first, second) = tokio::join!(discard(), discard());
+
+    assert!(first.is_ok() != second.is_ok(), "{first:?} {second:?}");
+    let refused = first.err().or(second.err()).expect("one refusal");
+    assert!(refused.to_string().contains("current state"), "{refused}");
+}
+
+/// The worker must keep the lock while PAN-OS commits: a stage that arrives
+/// meanwhile waits for the outcome instead of being judged mid-commit.
+#[tokio::test]
+async fn a_stage_during_the_commit_job_waits_for_its_outcome() {
+    let _serial = AUDIT_SERIAL.lock().await;
+    let fixture = fixture_with_options(false, false, false, true).await;
+    let (operation, clean) = validated_change_set(&fixture).await;
+
+    fixture.state.lock().expect("state").delay_next_commit = HELD_BACK;
+    let commit = fixture.service.commit_candidate(
+        operation.clone(),
+        "token-a",
+        None,
+        CancellationToken::new(),
+    );
+    let stage = async {
+        while fixture.state.lock().expect("state").commit_requests == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let staged = fixture
+            .service
+            .stage_config(
+                stage_unapproved(clean),
+                "token-a",
+                None,
+                None,
+                CancellationToken::new(),
+            )
+            .await;
+        let state = persisted_operation(&fixture, &operation.operation_id)["state"].clone();
+        (staged, state)
+    };
+    let (committed, (staged, state)) = tokio::join!(commit, stage);
+
+    assert_eq!(committed.expect("commit").succeeded, Some(true));
+    assert!(
+        staged.is_err(),
+        "the candidate moved, so the stage is stale"
+    );
+    assert_eq!(state, "committed", "the stage did not wait for the commit");
+}
+
+/// A request cancelled while it queues has sent nothing, so it stops there.
+#[tokio::test]
+async fn a_commit_cancelled_while_it_waits_for_the_device_commits_nothing() {
+    let _serial = AUDIT_SERIAL.lock().await;
+    let fixture = fixture_with_options(false, false, false, true).await;
+    let (operation, _) = validated_change_set(&fixture).await;
+
+    fixture.state.lock().expect("state").delay_next_get = HELD_BACK;
+    let discard = fixture.service.discard_candidate(
+        operation.clone(),
+        "token-a",
+        None,
+        CancellationToken::new(),
+    );
+    let commit = async {
+        tokio::time::sleep(HELD_BACK / 4).await;
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        let started = std::time::Instant::now();
+        let result = fixture
+            .service
+            .commit_candidate(operation.clone(), "token-a", None, cancelled)
+            .await;
+        (result, started.elapsed())
+    };
+    let (discarded, (committed, waited)) = tokio::join!(discard, commit);
+
+    discarded.expect("discard");
+    assert!(committed.is_err(), "{committed:?}");
+    assert!(waited < HELD_BACK / 2, "waited {waited:?}");
+    assert_eq!(fixture.state.lock().expect("state").commit_requests, 0);
 }

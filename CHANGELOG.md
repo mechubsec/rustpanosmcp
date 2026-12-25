@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- A commit now holds the per-device lock from its candidate check until the outcome is
+  recorded. Before, a discard and a new stage sent in parallel with a commit could replace
+  the approved content, and the commit then sent the unapproved content.
+- Validate, commit and discard re-read the operation once they hold the device lock, so a
+  call that waited is refused if the operation has moved on. A second commit of the same
+  operation no longer reaches the firewall.
+- A commit request cancelled while it waits for another call on the same firewall now stops
+  without committing. Once it has the device it still detaches, as before.
+
 ## [0.19.0] - 2026-12-25
 
 ### Added
