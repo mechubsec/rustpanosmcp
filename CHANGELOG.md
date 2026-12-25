@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-25
+
 ### Security
 
 - A commit now holds the per-device lock from its candidate check until the outcome is
