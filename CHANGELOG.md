@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.2] - 2026-12-26
+
+### Security
+
+- One very long line that repeats a word such as `authentication-key` tens of thousands of times
+  no longer overflows the stack, which stopped the whole server.
+- A PEM private key in text output is masked wherever it starts on a line. A key opened inside a
+  quoted value had only its first line masked, and a key on a single line was not masked at all.
+  **If a client read text with such a key, treat the key as seen and replace it.**
+- A deeply nested XML reply no longer keeps the server busy for seconds.
+
+### Changed
+
+- Dependency: mecmcp v0.41.0 -> v0.42.0.
+
 ## [0.19.1] - 2026-12-25
 
 ### Security
