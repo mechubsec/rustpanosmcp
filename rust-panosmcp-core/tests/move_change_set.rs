@@ -127,7 +127,7 @@ async fn fixture() -> Fixture {
     listener.set_nonblocking(true).expect("nonblocking");
     let address = listener.local_addr().expect("address");
 
-    // Two existing rules -- matches the real PAN-OS shape for a rule-base
+    // Two existing rules -- matches the real PAN-OS shape for a rulebase
     // container fetch (`response`/`result`/`rules`/`entry`), which is exactly
     // the depth `scan_config_entries` expects for a list container.
     let state = Arc::new(Mutex::new(MockState {

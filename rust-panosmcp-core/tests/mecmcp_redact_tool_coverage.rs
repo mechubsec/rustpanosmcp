@@ -141,7 +141,7 @@ async fn api(State(_state): State<Arc<()>>, Form(form): Form<BTreeMap<String, St
                 "FAKEphash_entry_digest_51ff2e"
             ));
         }
-        if xpath.contains("rule-base") {
+        if xpath.contains("rulebase") {
             // list_panos_entries: a rulebase-shaped list container.
             return success(&format!(
                 r#"<result><rules><entry name="r1"><phash>{}</phash></entry></rules></result>"#,
@@ -359,7 +359,7 @@ async fn list_panos_entries_redacts_every_entry() {
             ListPanosEntriesInput {
                 device: "test-fw".to_owned(),
                 source: ConfigSource::Running,
-                xpath: "/config/devices/entry/vsys/entry/rule-base/security/rules".to_owned(),
+                xpath: "/config/devices/entry/vsys/entry/rulebase/security/rules".to_owned(),
                 offset: None,
                 limit: None,
             },
@@ -384,7 +384,7 @@ async fn get_panos_entry_digest_never_carries_a_secret() {
             GetPanosEntryDigestInput {
                 device: "test-fw".to_owned(),
                 source: ConfigSource::Running,
-                xpath: "/config/devices/entry/vsys/entry/rule-base/security/rules/entry[@name='watched']"
+                xpath: "/config/devices/entry/vsys/entry/rulebase/security/rules/entry[@name='watched']"
                     .to_owned(),
             },
             None,

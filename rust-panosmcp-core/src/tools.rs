@@ -1719,7 +1719,7 @@ pub struct GetPanosEntryDigestInput {
     #[serde(default)]
     pub source: ConfigSource,
     /// XPath resolving to exactly one entry, e.g.
-    /// `.../rule-base/security/rules/entry[@name='allow-dns']`.
+    /// `.../rulebase/security/rules/entry[@name='allow-dns']`.
     pub xpath: String,
 }
 
@@ -2072,9 +2072,9 @@ pub struct QueryPanosLogsOutput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RulebaseKind {
-    /// `rule-base/security/rules`.
+    /// `rulebase/security/rules`.
     SecurityRules,
-    /// `rule-base/nat/rules`.
+    /// `rulebase/nat/rules`.
     NatRules,
     /// `address`.
     AddressObjects,
@@ -2085,8 +2085,8 @@ pub enum RulebaseKind {
 impl RulebaseKind {
     fn xpath_suffix(self) -> &'static str {
         match self {
-            Self::SecurityRules => "rule-base/security/rules",
-            Self::NatRules => "rule-base/nat/rules",
+            Self::SecurityRules => "rulebase/security/rules",
+            Self::NatRules => "rulebase/nat/rules",
             Self::AddressObjects => "address",
             Self::ServiceObjects => "service",
         }

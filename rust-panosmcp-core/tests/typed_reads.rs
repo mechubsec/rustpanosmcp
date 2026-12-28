@@ -607,11 +607,32 @@ async fn rulebase_entries_builds_the_xpath_from_kind_and_vsys() {
 
     assert_eq!(
         out.xpath,
-        "/config/devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys2']/rule-base/nat/rules"
+        "/config/devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys2']/rulebase/nat/rules"
     );
     assert_eq!(out.entries.len(), 1);
     let requests = state.requests.lock().expect("requests").clone();
     assert!(requests.contains(&("config".to_owned(), "show".to_owned())));
+
+    // A live firewall answers "No such node" for `rule-base` (#329).
+    let security = service
+        .list_panos_rulebase_entries(
+            ListPanosRulebaseEntriesInput {
+                device: "test-fw".to_owned(),
+                source: ConfigSource::Running,
+                kind: RulebaseKind::SecurityRules,
+                vsys: "vsys1".to_owned(),
+                offset: None,
+                limit: None,
+            },
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .expect("security rules");
+    assert_eq!(
+        security.xpath,
+        "/config/devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/rulebase/security/rules"
+    );
 }
 
 #[tokio::test]
