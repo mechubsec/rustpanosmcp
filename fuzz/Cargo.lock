@@ -945,7 +945,7 @@ version = "0.42.0"
 source = "git+https://github.com/mechubsec/mecmcp?tag=v0.42.0#ce41d42f3e04d974f9b68f742f4d0c40769e4d7e"
 dependencies = [
  "globset",
- "quick-xml 0.43.0",
+ "quick-xml",
  "serde",
  "thiserror",
 ]
@@ -956,7 +956,7 @@ version = "0.42.0"
 source = "git+https://github.com/mechubsec/mecmcp?tag=v0.42.0#ce41d42f3e04d974f9b68f742f4d0c40769e4d7e"
 dependencies = [
  "hmac",
- "quick-xml 0.43.0",
+ "quick-xml",
  "serde_json",
  "sha2",
  "thiserror",
@@ -1070,15 +1070,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
-]
-
-[[package]]
-name = "quick-xml"
-version = "0.42.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
-dependencies = [
- "memchr",
 ]
 
 [[package]]
@@ -1228,7 +1219,7 @@ dependencies = [
  "mecmcp-inventory",
  "mecmcp-policy",
  "mecmcp-redact",
- "quick-xml 0.42.0",
+ "quick-xml",
  "reqwest",
  "rust-panosmcp-auth",
  "rustix",
