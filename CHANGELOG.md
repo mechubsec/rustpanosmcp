@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `list_panos_rulebase_entries` lists security and NAT rules again. The path said `rule-base`
+  instead of `rulebase`, so every firewall answered "No such node". (#329)
+
 ## [0.19.2] - 2026-12-26
 
 ### Security

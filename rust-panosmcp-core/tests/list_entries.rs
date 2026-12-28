@@ -74,7 +74,7 @@ async fn api(
                 r#"<result><entry name="watched-rule"><action>{action}</action></entry></result>"#
             ));
         }
-        if xpath.contains("rule-base/security/rules") {
+        if xpath.contains("rulebase/security/rules") {
             let count: usize = if xpath.contains("big") { 5_000 } else { 10 };
             return success(&rulebase(count));
         }
@@ -139,7 +139,7 @@ async fn pagination_returns_only_the_requested_window_as_structured_json() {
             ListPanosEntriesInput {
                 device: "test-fw".to_owned(),
                 source: ConfigSource::Candidate,
-                xpath: "/config/devices/entry/vsys/entry/rule-base/security/rules".to_owned(),
+                xpath: "/config/devices/entry/vsys/entry/rulebase/security/rules".to_owned(),
                 offset: Some(3),
                 limit: Some(4),
             },
@@ -173,7 +173,7 @@ async fn a_rulebase_over_the_old_5mib_style_cap_is_truncated_and_marked_not_erro
             ListPanosEntriesInput {
                 device: "test-fw".to_owned(),
                 source: ConfigSource::Candidate,
-                xpath: "/config/devices/entry/vsys/entry/rule-base/security/rules-big".to_owned(),
+                xpath: "/config/devices/entry/vsys/entry/rulebase/security/rules-big".to_owned(),
                 offset: Some(0),
                 limit: Some(500),
             },
@@ -206,7 +206,7 @@ async fn entry_digest_detects_drift_without_reading_the_config_root() {
     *state.entry_action.lock().expect("entry action") = "allow".to_owned();
 
     let xpath =
-        "/config/devices/entry/vsys/entry/rule-base/security/rules/entry[@name='watched-rule']"
+        "/config/devices/entry/vsys/entry/rulebase/security/rules/entry[@name='watched-rule']"
             .to_owned();
 
     let before = service
