@@ -7,10 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.3] - 2026-12-28
+
 ### Fixed
 
 - `list_panos_rulebase_entries` lists security and NAT rules again. The path said `rule-base`
   instead of `rulebase`, so every firewall answered "No such node". (#329)
+
+### Changed
+
+- Dependencies: quick-xml 0.42 -> 0.43, rmcp 3.16 -> 3.17, tokio 1.54 -> 1.55,
+  uuid 1.29 -> 1.30, and patch updates.
 
 ## [0.19.2] - 2026-12-26
 

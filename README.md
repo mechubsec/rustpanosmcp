@@ -49,7 +49,7 @@ shown in [Run with Docker (stdio)](#run-with-docker-stdio). Other paths:
 [Docker / GHCR](#docker--ghcr) over HTTP, and
 [build from source](#build-from-source).
 
-The repository contains the v0.19.2 release: a bearer-protected server with structured audit logging, guarded PAN-OS candidate configuration lifecycle, and hardened release packaging, with authentication and auditing provided by the shared [`mecmcp-auth`](https://github.com/mechubsec/mecmcp) and [`mecmcp-audit`](https://github.com/mechubsec/mecmcp) crates.
+The repository contains the v0.19.3 release: a bearer-protected server with structured audit logging, guarded PAN-OS candidate configuration lifecycle, and hardened release packaging, with authentication and auditing provided by the shared [`mecmcp-auth`](https://github.com/mechubsec/mecmcp) and [`mecmcp-audit`](https://github.com/mechubsec/mecmcp) crates.
 
 The project goal is a small, fast, production-oriented server with the same
 security posture as `rust-junosmcp`: bearer-token authentication, per-token
@@ -96,17 +96,17 @@ Choose one of three install paths:
 
 #### Release tarball (Linux x86_64)
 
-Download the latest release from [GitHub releases](https://github.com/mechubsec/rustpanosmcp/releases). Assets follow the pattern `rust-panosmcp-v0.19.2-x86_64-unknown-linux-gnu.tar.gz` with a corresponding `.sha256` file.
+Download the latest release from [GitHub releases](https://github.com/mechubsec/rustpanosmcp/releases). Assets follow the pattern `rust-panosmcp-v0.19.3-x86_64-unknown-linux-gnu.tar.gz` with a corresponding `.sha256` file.
 
 ```bash
 # Download and verify
-curl -LO https://github.com/mechubsec/rustpanosmcp/releases/download/v0.19.2/rust-panosmcp-v0.19.2-x86_64-unknown-linux-gnu.tar.gz
-curl -LO https://github.com/mechubsec/rustpanosmcp/releases/download/v0.19.2/rust-panosmcp-v0.19.2-x86_64-unknown-linux-gnu.tar.gz.sha256
-sha256sum -c rust-panosmcp-v0.19.2-x86_64-unknown-linux-gnu.tar.gz.sha256
+curl -LO https://github.com/mechubsec/rustpanosmcp/releases/download/v0.19.3/rust-panosmcp-v0.19.3-x86_64-unknown-linux-gnu.tar.gz
+curl -LO https://github.com/mechubsec/rustpanosmcp/releases/download/v0.19.3/rust-panosmcp-v0.19.3-x86_64-unknown-linux-gnu.tar.gz.sha256
+sha256sum -c rust-panosmcp-v0.19.3-x86_64-unknown-linux-gnu.tar.gz.sha256
 
 # Extract
-tar xzf rust-panosmcp-v0.19.2-x86_64-unknown-linux-gnu.tar.gz
-cd rust-panosmcp-v0.19.2
+tar xzf rust-panosmcp-v0.19.3-x86_64-unknown-linux-gnu.tar.gz
+cd rust-panosmcp-v0.19.3
 
 # Install the binary and systemd assets
 sudo install -m 0755 bin/rust-panosmcp /usr/local/bin/rust-panosmcp
@@ -141,13 +141,13 @@ For a dedicated unprivileged LXC container on Proxmox or standalone systemd-nspa
 
 ```bash
 # Download and verify
-curl -LO https://github.com/mechubsec/rustpanosmcp/releases/download/v0.19.2/rust-panosmcp-v0.19.2-x86_64-unknown-linux-gnu.tar.gz
-curl -LO https://github.com/mechubsec/rustpanosmcp/releases/download/v0.19.2/rust-panosmcp-v0.19.2-x86_64-unknown-linux-gnu.tar.gz.sha256
-sha256sum -c rust-panosmcp-v0.19.2-x86_64-unknown-linux-gnu.tar.gz.sha256
+curl -LO https://github.com/mechubsec/rustpanosmcp/releases/download/v0.19.3/rust-panosmcp-v0.19.3-x86_64-unknown-linux-gnu.tar.gz
+curl -LO https://github.com/mechubsec/rustpanosmcp/releases/download/v0.19.3/rust-panosmcp-v0.19.3-x86_64-unknown-linux-gnu.tar.gz.sha256
+sha256sum -c rust-panosmcp-v0.19.3-x86_64-unknown-linux-gnu.tar.gz.sha256
 
 # Extract and run the installer
-tar xzf rust-panosmcp-v0.19.2-x86_64-unknown-linux-gnu.tar.gz
-cd rust-panosmcp-v0.19.2
+tar xzf rust-panosmcp-v0.19.3-x86_64-unknown-linux-gnu.tar.gz
+cd rust-panosmcp-v0.19.3
 sudo packaging/lxc/install.sh
 
 # Configure the inventory and mint the first token
@@ -233,7 +233,7 @@ docker run --rm -i \
   -e PANOS_DEMO_API_KEY \
   -v "$PWD/devices.json:/etc/rust-panosmcp/devices.json:ro" \
   -v "$PWD/state:/var/lib/rust-panosmcp" \
-  ghcr.io/mechubsec/rustpanosmcp:0.19.2 \
+  ghcr.io/mechubsec/rustpanosmcp:0.19.3 \
   --transport stdio
 ```
 
@@ -300,7 +300,7 @@ security defaults. Phase 1 inventory and firewall TLS details remain in
 
 ## Status
 
-v0.19.2, pre-1.0. All 28 tools, including the Panorama read tools, are
+v0.19.3, pre-1.0. All 28 tools, including the Panorama read tools, are
 implemented and registered on both transports. The phase-by-phase history
 (phases 1 to 4 and the v0.2 to v0.3 releases) is in
 [docs/STATUS_HISTORY.md](docs/STATUS_HISTORY.md); release notes are in
