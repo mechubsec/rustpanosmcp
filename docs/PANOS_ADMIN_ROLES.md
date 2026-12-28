@@ -1,9 +1,4 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/mechub-mark.svg">
-    <img src="assets/mechub-mark-light.svg" width="72" alt="mechub mark">
-  </picture>
-</p>
+<p align="center"><img src="assets/mechub-mark.svg" width="64" alt="mechub mark"></p>
 
 <h1 align="center">rust-panosmcp</h1>
 
