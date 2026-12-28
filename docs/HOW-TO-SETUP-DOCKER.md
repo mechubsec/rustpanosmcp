@@ -135,8 +135,8 @@ Both are shown below. The second is what the examples here were verified with.
 first:
 
 ```bash
-docker pull ghcr.io/mechubsec/rustpanosmcp:0.19.2
-image=$(docker inspect ghcr.io/mechubsec/rustpanosmcp:0.19.2 \
+docker pull ghcr.io/mechubsec/rustpanosmcp:0.19.3
+image=$(docker inspect ghcr.io/mechubsec/rustpanosmcp:0.19.3 \
     --format '{{index .RepoDigests 0}}')
 ```
 
