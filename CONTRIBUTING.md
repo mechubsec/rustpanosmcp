@@ -36,6 +36,15 @@ workspace that is intentionally excluded from it:
 
 ## Build and test
 
+Building needs Rust 1.89 or newer. To build and run from source:
+
+```bash
+cargo build --release --locked
+./target/release/rust-panosmcp --version
+```
+
+`scripts/build-release.sh` creates the deterministic release archive.
+
 Matching what CI runs (`.github/workflows/ci.yml`, `build-test` job):
 
 ```bash

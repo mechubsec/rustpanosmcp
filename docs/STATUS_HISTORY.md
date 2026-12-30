@@ -2,7 +2,7 @@
 
 Phase and early-release narrative moved verbatim from the README "Status"
 section (written as of v0.3.0). It is a historical record: the README's
-[Status](../README.md#status) is current, and later releases are in
+[Status](reference.md#status) is current, and later releases are in
 [CHANGELOG.md](../CHANGELOG.md). Only relative links were rewritten for this
 file's location.
 
@@ -13,7 +13,7 @@ Phase 2 added digest-only bearer tokens, exact device/tool scopes, atomic
 inventory/token reload, TLS Streamable HTTP, Host/Origin validation, bounded
 request bodies, IP/token rate limits, and audit-safe request tracing. Both
 transports share the same 28 tools described in [MCP tools
-reference](../README.md#mcp-tools-reference) below; wildcard `*` token scopes reach only
+reference](reference.md#mcp-tools); wildcard `*` token scopes reach only
 the 17 read-only ones (`list_devices`, `gather_device_facts`,
 `execute_panos_op`, `get_panos_config`, `list_panos_entries`,
 `get_panos_entry_digest`, `list_panorama_device_groups`,
