@@ -53,8 +53,9 @@ if [[ ! -f "$STATE_DIR/tokens.json" ]]; then
 fi
 
 # The printed token command must name the store the server will read
-if ! grep -qF -- "--tokens-file $STATE_DIR/tokens.json " <<<"$OUTPUT"; then
-    echo "FAIL: token command does not use $STATE_DIR/tokens.json" >&2
+if ! grep -qF -- "--tokens-file $STATE_DIR/tokens.json " <<<"$OUTPUT" ||
+    grep -qF "Before step 2" <<<"$OUTPUT"; then
+    echo "FAIL: wrong token advice for a store at $STATE_DIR/tokens.json" >&2
     exit 1
 fi
 
@@ -65,12 +66,12 @@ if [[ "$PERMS" != "600" ]]; then
     exit 1
 fi
 
-# With only a legacy store, a new store would shadow the live tokens: name the legacy one
+# With only a legacy store, a new store would shadow the live tokens: ask for migration first
 CONFIG_DIR="$INSTALL_ROOT/etc/rust-panosmcp"
 mv "$STATE_DIR/tokens.json" "$CONFIG_DIR/tokens.json"
 OUTPUT="$(./packaging/lxc/install.sh)"
-if ! grep -qF -- "--tokens-file $CONFIG_DIR/tokens.json " <<<"$OUTPUT"; then
-    echo "FAIL: token command does not use the legacy store" >&2
+if ! grep -qF "Before step 2, migrate the token store" <<<"$OUTPUT"; then
+    echo "FAIL: installer does not ask to migrate the legacy store before minting" >&2
     exit 1
 fi
 
