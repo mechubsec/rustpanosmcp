@@ -37,7 +37,8 @@ export PANOSMCP_INSTALL_SKIP_SYSTEMD_RELOAD=1
 export PANOSMCP_INSTALL_SKIP_RUNTIME_DEPS=1
 
 cd "$FAKE_PACKAGE"
-./packaging/lxc/install.sh
+OUTPUT="$(./packaging/lxc/install.sh)"
+printf '%s\n' "$OUTPUT"
 
 # Verify that $STATE_DIR was created and tokens.json exists
 STATE_DIR="$INSTALL_ROOT/var/lib/rust-panosmcp"
@@ -51,10 +52,25 @@ if [[ ! -f "$STATE_DIR/tokens.json" ]]; then
     exit 1
 fi
 
+# The printed token command must name the store the server will read
+if ! grep -qF -- "--tokens-file $STATE_DIR/tokens.json " <<<"$OUTPUT"; then
+    echo "FAIL: token command does not use $STATE_DIR/tokens.json" >&2
+    exit 1
+fi
+
 # Verify tokens.json has correct permissions
 PERMS=$(stat -c '%a' "$STATE_DIR/tokens.json")
 if [[ "$PERMS" != "600" ]]; then
     echo "FAIL: tokens.json has mode $PERMS, expected 600" >&2
+    exit 1
+fi
+
+# With only a legacy store, a new store would shadow the live tokens: name the legacy one
+CONFIG_DIR="$INSTALL_ROOT/etc/rust-panosmcp"
+mv "$STATE_DIR/tokens.json" "$CONFIG_DIR/tokens.json"
+OUTPUT="$(./packaging/lxc/install.sh)"
+if ! grep -qF -- "--tokens-file $CONFIG_DIR/tokens.json " <<<"$OUTPUT"; then
+    echo "FAIL: token command does not use the legacy store" >&2
     exit 1
 fi
 

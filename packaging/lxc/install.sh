@@ -374,6 +374,13 @@ else
 fi
 echo ">> Next steps:"
 echo ">>   1. Edit $CONFIG_DIR/devices.json (or copy from devices.json.example)"
-echo ">>   2. Mint a bearer token: rust-panosmcp token add <name>"
+# The legacy store stays in use until it is migrated; minting into a new one would shadow it.
+token_store="$STATE_DIR/tokens.json"
+if [[ ! -e "$token_store" && -e "$CONFIG_DIR/tokens.json" ]]; then
+    token_store="$CONFIG_DIR/tokens.json"
+fi
+echo ">>   2. Mint a read-only bearer token (it prints once):"
+echo ">>        runuser -u $SERVICE_USER -- rust-panosmcp -f $CONFIG_DIR/devices.json token add \\"
+echo ">>          --tokens-file $token_store --name <client> --devices <device> --tools '*'"
 echo ">>   3. systemctl enable --now rust-panosmcp.service"
 echo ">> Endpoint: http://127.0.0.1:30031/mcp"
