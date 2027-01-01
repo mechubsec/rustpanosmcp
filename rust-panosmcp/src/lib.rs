@@ -32,7 +32,7 @@ use rust_panosmcp_core::{
         ListPanosRulebaseEntriesInput, PanosService, QueryPanosLogsInput,
         TestPanosSecurityPolicyMatchInput,
     },
-    upgrade::PlanPanosUpgradeInput,
+    upgrade::{ApprovePanosUpgradeInput, GetPanosUpgradePlanInput, PlanPanosUpgradeInput},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -1117,7 +1117,7 @@ impl PanosMcpServer {
     /// Plan a software upgrade without changing the running software.
     #[tool(
         name = "plan_panos_upgrade",
-        description = "Plan a PAN-OS upgrade of an authorized standalone firewall: refresh its software version list, then report current and target version, whether the image is downloaded, disk space, HA, pending changes, running jobs and a plan digest. Refused if the target is not listed or already running, HA is enabled, the candidate has uncommitted changes or a job is running. Downloads, installs and reboots nothing"
+        description = "Plan a PAN-OS upgrade of an authorized standalone firewall: refresh its software version list, then report current and target version, whether the image is downloaded, disk space, HA, pending changes, running jobs and a stored plan id and digest for approval. Refused if the target is not listed, already running or older, HA is enabled, the candidate has uncommitted changes or a job is running. Downloads, installs and reboots nothing"
     )]
     async fn plan_panos_upgrade(
         &self,
@@ -1130,13 +1130,68 @@ impl PanosMcpServer {
         {
             return Ok(denial);
         }
+        let principal = match Self::mutation_principal(&extensions) {
+            Ok(principal) => principal,
+            Err(denial) => return Ok(denial),
+        };
         let service = self.runtime.snapshot().service.clone();
         let caller = Self::caller(&extensions);
         Self::to_call_result(
             service
-                .plan_panos_upgrade(input, caller.as_ref(), cancellation)
+                .plan_panos_upgrade(input, caller.as_ref(), &principal, cancellation)
                 .await,
         )
+    }
+
+    /// Independently approve the exact digest of another principal's upgrade plan.
+    #[tool(
+        name = "approve_panos_upgrade",
+        description = "Approve an unexpired exact upgrade plan digest; self-approval is refused. Approving changes nothing on the firewall"
+    )]
+    async fn approve_panos_upgrade(
+        &self,
+        Parameters(input): Parameters<ApprovePanosUpgradeInput>,
+        extensions: Extensions,
+    ) -> std::result::Result<CallToolResult, rmcp::ErrorData> {
+        if let Some(denial) =
+            Self::authorize(&extensions, "approve_panos_upgrade", Some(&input.device))
+        {
+            return Ok(denial);
+        }
+        let principal = match Self::mutation_principal(&extensions) {
+            Ok(principal) => principal,
+            Err(denial) => return Ok(denial),
+        };
+        let service = self.runtime.snapshot().service.clone();
+        let caller = Self::caller(&extensions);
+        Self::to_call_result(
+            service
+                .approve_panos_upgrade(input, caller.as_ref(), &principal)
+                .await,
+        )
+    }
+
+    /// Inspect a stored upgrade plan before approving it.
+    #[tool(
+        name = "get_panos_upgrade_plan",
+        description = "Return a stored upgrade plan: device serial, current and target version, digest, owner, approval and expiry"
+    )]
+    async fn get_panos_upgrade_plan(
+        &self,
+        Parameters(input): Parameters<GetPanosUpgradePlanInput>,
+        extensions: Extensions,
+    ) -> std::result::Result<CallToolResult, rmcp::ErrorData> {
+        if let Some(denial) =
+            Self::authorize(&extensions, "get_panos_upgrade_plan", Some(&input.device))
+        {
+            return Ok(denial);
+        }
+        if let Err(denial) = Self::mutation_principal(&extensions) {
+            return Ok(denial);
+        }
+        let service = self.runtime.snapshot().service.clone();
+        let caller = Self::caller(&extensions);
+        Self::to_call_result(service.get_panos_upgrade_plan(input, caller.as_ref()).await)
     }
 
     /// Test which security rule a simulated packet would match.

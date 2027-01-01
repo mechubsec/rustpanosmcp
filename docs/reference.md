@@ -9,7 +9,7 @@ rustpanosmcp is beta: run it in a lab, not against production firewalls.
 Beta, pre-1.0. The status of every mechub server is listed in
 [servers built on mecmcp](https://github.com/mechubsec/mecmcp/blob/main/docs/reference.md#servers-built-on-mecmcp).
 Authentication and auditing come from the shared
-[`mecmcp`](https://github.com/mechubsec/mecmcp) crates. All 31 tools are
+[`mecmcp`](https://github.com/mechubsec/mecmcp) crates. All 33 tools are
 registered on both transports. The phase-by-phase history is in
 [STATUS_HISTORY.md](STATUS_HISTORY.md); release notes are in
 [CHANGELOG.md](../CHANGELOG.md).
@@ -153,7 +153,9 @@ The server exposes 31 MCP tools, grouped by operation type:
 - **`get_panos_software_status`** — Read PAN-OS software version status (version, released, downloaded, current, latest) on an authorized device.
 - **`get_panos_disk_space`** — Read `show system disk-space`: size, used, free, use percentage and mount point per filesystem, in `df -h` units. PAN-OS keeps software images under `/opt/panrepo`.
 - **`check_panos_software`** — Run `request system software check`, so the device fetches the current version list from the update server, and return that list. It downloads and installs nothing, but it makes the device contact the update server and rewrites its stored list, so a token must name it explicitly; `*` does not include it. It is bounded by the device's request timeout.
-- **`plan_panos_upgrade`** — Plan a software upgrade of a standalone firewall (`device`, `target_version`). It first reads HA state, pending candidate changes and `show jobs all`, then runs `request system software check` and reads system info and disk space. It returns the serial, current and target version, whether the image is downloaded, disk space, HA state, pending changes, running jobs, a `plan_digest` and a backup warning. It is refused if HA is enabled or unknown, the candidate has uncommitted changes, any job is unfinished, the target is not in the refreshed list, or the device already runs it. The digest covers device name, serial, current version and target version. Nothing is downloaded, installed or rebooted, and no approve or apply step exists yet ([#330](https://github.com/mechubsec/rustpanosmcp/issues/330)). It is the upgrade's own tool scope: a token must name it explicitly, and no commit or change-set scope includes it.
+- **`plan_panos_upgrade`** — Plan a software upgrade of a standalone firewall (`device`, `target_version`). It first reads HA state, pending candidate changes and `show jobs all`, then runs `request system software check` and reads system info and disk space. It returns a `plan_id`, the serial, current and target version, whether the image is downloaded, disk space, HA state, pending changes, running jobs, a `plan_digest`, the approval state and expiry, and a backup warning. It is refused if HA is enabled or unknown, the candidate has uncommitted changes, any job is unfinished, the target is not in the refreshed list, the device already runs it, the target is older than the running version, or either version cannot be parsed. The plan is stored with the change sets; the digest covers the planner, device name, serial, current version and target version. A principal may hold one pending change set or upgrade plan per device, so a pending upgrade plan blocks a second plan and that principal's `create_panos_change_set` on the device until it expires (`--approval-timeout-secs`, 15 minutes by default); there is no tool to cancel it. With `--lab-mode` the plan is approved on creation and records `approval_waiver: lab-mode`. Nothing is downloaded, installed or rebooted, and no apply step exists yet ([#330](https://github.com/mechubsec/rustpanosmcp/issues/330)). It is the upgrade's own tool scope: a token must name it explicitly, and no commit or change-set scope includes it.
+- **`get_panos_upgrade_plan`** — Read a stored plan (`device`, `plan_id`): owner, serial, current and target version, digest, state, approver or waiver, and expiry. Read it before approving. Explicit-only, like the other upgrade tools.
+- **`approve_panos_upgrade`** — Approve the exact digest of an unexpired plan (`device`, `plan_id`, `expected_digest`). The rules are those of `approve_panos_change_set`: a second principal with a `human` token; self-approval and a wrong digest are refused. Explicit-only; the change-set tools cannot approve or apply an upgrade plan.
 - **`test_panos_security_policy_match`** — Test which PAN-OS security rule, if any, a simulated packet would match on an authorized device.
 - **`query_panos_logs`** — Fetch a bounded window of PAN-OS logs (traffic, threat, system, or config) on an authorized device; always capped, never unbounded.
 
@@ -175,7 +177,8 @@ The server exposes 31 MCP tools, grouped by operation type:
 - **`apply_panos_change_set`** — Apply an independently approved exact change set under one endpoint/config lock, reverting partial failure.
 
 A wildcard `*` tool scope reaches 17 tools. The candidate lifecycle and change-set
-tools, `check_panos_software`, `plan_panos_upgrade` and `query_panos_logs`, must be named explicitly. Panorama support is
+tools, `check_panos_software`, `plan_panos_upgrade`, `get_panos_upgrade_plan`,
+`approve_panos_upgrade` and `query_panos_logs`, must be named explicitly. Panorama support is
 read-only visibility: no tool starts a push (commit-all).
 
 ## Configuration
@@ -364,7 +367,7 @@ Aug 15 12:34:56 host rust-panosmcp[1234]: lab mode enabled: change sets are appr
 
 ### Approver tokens must be `human`
 
-`approve_panos_change_set` only accepts a second principal whose token is marked `actor_type: human`. Tokens issued without `--actor-type` are `unknown`, and they are refused as approvers, as are `agent` tokens. Issue approver tokens with `rust-panosmcp token add ... --actor-type human`. stdio sessions carry no caller identity and **cannot approve**; approvals go over authenticated HTTP.
+`approve_panos_change_set` and `approve_panos_upgrade` only accept a second principal whose token is marked `actor_type: human`. Tokens issued without `--actor-type` are `unknown`, and they are refused as approvers, as are `agent` tokens. Issue approver tokens with `rust-panosmcp token add ... --actor-type human`. stdio sessions carry no caller identity and **cannot approve**; approvals go over authenticated HTTP.
 
 ### `--allow-direct-commit`
 

@@ -34,6 +34,8 @@ pub(crate) const MAX_CHANGE_SETS: usize = 1024;
 pub(crate) const MAX_CHANGE_SET_ACTIONS: usize = 64;
 pub(crate) const MAX_CHANGE_SET_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_STATE_BYTES: u64 = 8 * 1024 * 1024;
+/// `kind` of the single action in a stored upgrade plan.
+pub(crate) const UPGRADE_ACTION_KIND: &str = "panos-upgrade";
 pub(crate) const APPROVAL_TTL_SECS: u64 = 15 * 60;
 const MAX_DIFF_BYTES: usize = 256 * 1024;
 const VALIDATE_DEADLINE: Duration = Duration::from_secs(300);
@@ -118,6 +120,46 @@ fn extract_xpath(record: &OperationRecord) -> Option<String> {
 /// while this deployment is currently in lab mode, so a change set waived
 /// before a mode switch to two-person mode does not apply without a real
 /// approver.
+/// The shared coordinator stores upgrade plans beside config change sets, but
+/// each has its own tools and tool scopes, so neither set may act on the other's.
+fn require_config_change_set(record: &ChangeSetRecord) -> Result<()> {
+    if is_upgrade_record(record) {
+        return Err(policy(
+            "change_set_id",
+            "this is an upgrade plan; use the upgrade tools",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `record` is an upgrade plan rather than a config change set.
+pub(crate) fn is_upgrade_record(record: &ChangeSetRecord) -> bool {
+    record
+        .actions
+        .first()
+        .and_then(|action| action.get("kind"))
+        .and_then(serde_json::Value::as_str)
+        == Some(UPGRADE_ACTION_KIND)
+}
+
+/// The approver the coordinator judges. No step-up verified-approver assertion
+/// (MEC-994) is wired in here, so identity is asserted by the bearer token alone.
+pub(crate) fn token_approver(
+    ctx: Option<&CallerContext>,
+    approver: &str,
+) -> mecmcp_changeset::ApproverIdentity {
+    // The caller-context `ActorType` and the coordinator's are distinct enums.
+    let actor_type = match ctx.map(|c| c.actor_type) {
+        Some(rust_panosmcp_auth::ActorType::Human) => mecmcp_audit::ActorType::Human,
+        Some(rust_panosmcp_auth::ActorType::Agent) => mecmcp_audit::ActorType::Agent,
+        Some(rust_panosmcp_auth::ActorType::Unknown) | None => mecmcp_audit::ActorType::Unknown,
+    };
+    mecmcp_changeset::ApproverIdentity::TokenAsserted {
+        principal: approver.to_owned(),
+        actor_type,
+    }
+}
+
 fn change_set_is_independently_approved(change_set: &ChangeSetRecord, lab_mode: bool) -> bool {
     match &change_set.approval {
         Some(approval) => approval.approver.is_some() || (lab_mode && approval.waived.is_some()),
@@ -722,26 +764,16 @@ impl PanosService {
         audit.meta("change_set_id", input.change_set_id.clone());
         audit.meta("digest", input.expected_digest.clone());
 
-        // rust_panosmcp_auth::ActorType (the caller-context type, re-exported
-        // from mecmcp_auth) is a distinct enum from mecmcp_audit::ActorType
-        // (what the coordinator gate checks against) -- converted explicitly
-        // rather than assumed identical.
-        let actor_type = match ctx.map(|c| c.actor_type) {
-            Some(rust_panosmcp_auth::ActorType::Human) => mecmcp_audit::ActorType::Human,
-            Some(rust_panosmcp_auth::ActorType::Agent) => mecmcp_audit::ActorType::Agent,
-            Some(rust_panosmcp_auth::ActorType::Unknown) | None => mecmcp_audit::ActorType::Unknown,
-        };
-
-        // This server does not yet implement MEC-994's step-up
-        // verified-approver assertion (no `bind_approver` preflight wired
-        // in), so every approver is asserted by its bearer token alone --
-        // the pre-MEC-994 identity, carried through unchanged.
-        let approver_identity = mecmcp_changeset::ApproverIdentity::TokenAsserted {
-            principal: approver.to_owned(),
-            actor_type,
-        };
+        let approver_identity = token_approver(ctx, approver);
 
         let result = async {
+            require_config_change_set(
+                &self
+                    .mutations
+                    .change_set(&input.change_set_id, &input.device)
+                    .await
+                    .map_err(coord_error)?,
+            )?;
             // Use shared coordinator's approve_change_set which handles all validation
             let output = self
                 .mutations
@@ -802,17 +834,8 @@ impl PanosService {
                 .change_set(&input.change_set_id, &input.device)
                 .await
                 .map_err(coord_error)?;
-            if matches!(
-                record.state,
-                ChangeSetState::Planned | ChangeSetState::Approved
-            ) && now_unix()? >= record.expires_at_unix
-            {
-                record.state = ChangeSetState::Expired;
-                self.mutations
-                    .update_change_set(record.clone())
-                    .await
-                    .map_err(coord_error)?;
-            }
+            require_config_change_set(&record)?;
+            self.expire_if_overdue(&mut record).await?;
             changeset_record_to_output(&record)
         }
         .await;
@@ -821,6 +844,22 @@ impl PanosService {
             Err(e) => audit.fail(e),
         }
         result
+    }
+
+    /// Persist expiry for a pending record whose approval window has passed.
+    pub(crate) async fn expire_if_overdue(&self, record: &mut ChangeSetRecord) -> Result<()> {
+        if matches!(
+            record.state,
+            ChangeSetState::Planned | ChangeSetState::Approved
+        ) && now_unix()? >= record.expires_at_unix
+        {
+            record.state = ChangeSetState::Expired;
+            self.mutations
+                .update_change_set(record.clone())
+                .await
+                .map_err(coord_error)?;
+        }
+        Ok(())
     }
 
     /// Apply an independently approved change set as one guarded lifecycle operation.
@@ -855,6 +894,7 @@ impl PanosService {
             .mutations
             .change_set(&input.change_set_id, &input.device)
             .await?;
+        require_config_change_set(&change_set)?;
         if change_set.owner != owner {
             return Err(policy(
                 "change_set_id",
@@ -2716,7 +2756,7 @@ pub(crate) async fn revert_admin_candidate(client: &PanosClient, admin: &str) ->
     Ok(())
 }
 
-fn now_unix() -> Result<u64> {
+pub(crate) fn now_unix() -> Result<u64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
@@ -2742,7 +2782,7 @@ fn write_mutation_state(
     )
 }
 
-fn new_operation_id() -> Result<String> {
+pub(crate) fn new_operation_id() -> Result<String> {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| {
         PanosMcpError::Configuration("operating-system random source failed".to_owned())
