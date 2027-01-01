@@ -5,8 +5,8 @@
 //! approved, waived and expired by the same rules as a config change set.
 //!
 //! Progress lives in that record too. `applying` is claimed before the device
-//! is asked for anything, and `task_id` holds the step and its job ID (see
-//! [`Progress`]). A step already recorded is only ever followed, never
+//! is asked for anything, and `task_id` holds the step and its job ID (the
+//! `Progress` type reads it). A step already recorded is only ever followed, never
 //! submitted again. The plan becomes `applied` only once the device runs the
 //! target version.
 
