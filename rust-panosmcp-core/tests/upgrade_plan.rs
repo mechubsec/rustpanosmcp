@@ -1,4 +1,4 @@
-//! Upgrade planning, approval and download against a mock PAN-OS device.
+//! Upgrade planning, approval, download and install against a mock PAN-OS device.
 
 use axum::{
     Router,
@@ -29,6 +29,7 @@ use tokio_util::sync::CancellationToken;
 
 const CHECK: &str = "<request><system><software><check></check></software></system></request>";
 const DOWNLOAD: &str = "<request><system><software><download><version>11.1.4</version></download></software></system></request>";
+const INSTALL: &str = "<request><system><software><install><version>11.1.4</version></install></software></system></request>";
 
 struct TestEnvironment;
 
@@ -57,6 +58,11 @@ struct Download {
     job: &'static str,
     on_disk: bool,
     replaced: bool,
+    /// Same values as `submit` and `job`, for the install.
+    install: &'static str,
+    install_job: &'static str,
+    /// The device runs the target, as after a reboot.
+    rebooted: bool,
 }
 
 impl Default for Device {
@@ -72,6 +78,9 @@ impl Default for Device {
                 job: "ok",
                 on_disk: false,
                 replaced: false,
+                install: "ok",
+                install_job: "ok",
+                rebooted: false,
             }),
         }
     }
@@ -93,16 +102,26 @@ async fn api(
         StatusCode::OK,
         r#"<response status="error"><msg><line>refused</line></msg></response>"#.to_owned(),
     );
-    if command == DOWNLOAD {
-        match download.submit {
+    if command == DOWNLOAD || command == INSTALL {
+        let submit = if command == DOWNLOAD {
+            download.submit
+        } else {
+            download.install
+        };
+        match submit {
             "refused" => return refused,
             "lost" => return lost,
             "slow" => tokio::time::sleep(Duration::from_millis(500)).await,
             _ => {}
         }
     }
-    if command == "<show><jobs><id>12</id></jobs></show>" {
-        match download.job {
+    let job = match command.as_str() {
+        "<show><jobs><id>12</id></jobs></show>" => Some(("12", download.job)),
+        "<show><jobs><id>13</id></jobs></show>" => Some(("13", download.install_job)),
+        _ => None,
+    };
+    if let Some((_, answer)) = job {
+        match answer {
             "purged" => return refused,
             "lost" => return lost,
             _ => {}
@@ -111,21 +130,24 @@ async fn api(
     let result = match command.as_str() {
         CHECK => "<sw-updates><versions><entry><version>11.1.4</version><downloaded>no</downloaded><current>no</current></entry><entry><version>11.0.6</version><downloaded>no</downloaded><current>no</current></entry><entry><version>11.1.3-xfr</version><downloaded>no</downloaded><current>no</current></entry><entry><version>11.1.2</version><downloaded>yes</downloaded><current>yes</current></entry></versions></sw-updates>".to_owned(),
         DOWNLOAD => "<job>12</job>".to_owned(),
+        INSTALL => "<job>13</job>".to_owned(),
         "<request><system><software><info></info></software></system></request>" => format!(
             "<sw-updates><versions><entry><version>11.1.4</version><downloaded>{}</downloaded></entry></versions></sw-updates>",
             if download.on_disk { "yes" } else { "no" }
         ),
-        "<show><jobs><id>12</id></jobs></show>" => {
-            let state = match download.job {
+        _ if job.is_some() => {
+            let (id, answer) = job.expect("job");
+            let state = match answer {
                 "running" => "<status>ACT</status>",
                 "failed" => "<status>FIN</status><result>FAIL</result><details><line>no space</line></details>",
                 _ => "<status>FIN</status><result>OK</result>",
             };
-            format!("<job><id>12</id>{state}</job>")
+            format!("<job><id>{id}</id>{state}</job>")
         }
         "<show><system><info></info></system></show>" => format!(
-            "<system><hostname>fw</hostname><serial>{}</serial><sw-version>11.1.2</sw-version></system>",
-            if download.replaced { "999999999999" } else { device.serial }
+            "<system><hostname>fw</hostname><serial>{}</serial><sw-version>{}</sw-version></system>",
+            if download.replaced { "999999999999" } else { device.serial },
+            if download.rebooted { "11.1.4" } else { "11.1.2" }
         ),
         "<show><jobs><all></all></jobs></show>" => device.jobs.to_owned(),
         "<show><system><disk-space></disk-space></system></show>" => {
@@ -534,19 +556,32 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn an_approved_plan_downloads_once() {
+async fn an_approved_plan_downloads_and_installs_once() {
     let (fixture, planned) = approved().await;
     // The image appears when the job is done.
     fixture.mock(|mock| mock.on_disk = true);
     // The recheck reads the refreshed list, which still says "no".
     let done = fixture.download(&planned).await.expect("download");
-    assert_eq!(done.status, "downloaded");
-    assert_eq!(done.job_id.as_deref(), Some("12"));
+    assert_eq!(done.status, "installed");
+    assert_eq!(done.job_id.as_deref(), Some("13"));
     assert_eq!(fixture.download(&planned).await.expect("repeat"), done);
     let plan = stored(&fixture, &planned).await;
-    assert_eq!(plan.state, "applied");
-    assert_eq!(plan.job_id.as_deref(), Some("12"));
+    assert_eq!(plan.state, "applying");
+    assert_eq!(plan.job_id.as_deref(), Some("13"));
+    // No second plan while the reboot is pending.
+    let blocked = fixture.plan("11.1.4").await.expect_err("blocked");
+    assert!(blocked.to_string().contains("pending"), "{blocked}");
+
+    let fixture = fixture.restart();
+    fixture.mock(|mock| mock.rebooted = true);
+    for _ in 0..2 {
+        let upgraded = fixture.download(&planned).await.expect("upgraded");
+        assert_eq!(upgraded.status, "upgraded");
+        assert_eq!(upgraded.job_id.as_deref(), Some("13"));
+    }
+    assert_eq!(stored(&fixture, &planned).await.state, "applied");
     assert_eq!(fixture.sent(DOWNLOAD), 1);
+    assert_eq!(fixture.sent(INSTALL), 1);
 }
 
 #[tokio::test]
@@ -617,8 +652,9 @@ async fn a_dropped_request_and_a_restart_resume_by_job_id() {
     assert_eq!(stored(&fixture, &planned).await.state, "applying");
     fixture.mock(|mock| (mock.job, mock.on_disk) = ("ok", true));
     let done = fixture.download(&planned).await.expect("resume");
-    assert_eq!(done.status, "downloaded");
+    assert_eq!(done.status, "installed");
     assert_eq!(fixture.sent(DOWNLOAD), 1);
+    assert_eq!(fixture.sent(INSTALL), 1);
 }
 
 #[tokio::test]
@@ -651,7 +687,7 @@ async fn cancelling_while_following_keeps_the_job() {
     // A purged job is settled from what is on disk.
     fixture.mock(|mock| (mock.job, mock.on_disk) = ("purged", true));
     let done = fixture.download(&planned).await.expect("settled");
-    assert_eq!(done.status, "downloaded");
+    assert_eq!(done.status, "installed");
     assert_eq!(fixture.sent(DOWNLOAD), 1);
 }
 
@@ -669,11 +705,107 @@ async fn a_lost_submission_is_indeterminate_and_never_resent() {
         fixture.mock(|mock| mock.on_disk = arrived);
         let retry = fixture.download(&planned).await;
         if arrived {
-            assert_eq!(retry.expect("arrived").status, "downloaded");
+            assert_eq!(retry.expect("arrived").status, "installed");
         } else {
             let error = retry.expect_err("never arrived").to_string();
             assert!(error.contains("not on the device"), "{error}");
         }
         assert_eq!(fixture.sent(DOWNLOAD), 1);
     }
+}
+
+/// A lab-mode fixture whose download succeeds, so apply reaches the install.
+async fn installable() -> (Fixture, PlanPanosUpgradeOutput) {
+    let (fixture, planned) = approved().await;
+    fixture.mock(|mock| mock.on_disk = true);
+    (fixture, planned)
+}
+
+#[tokio::test]
+async fn a_failed_install_ends_the_plan() {
+    for (submit, job, expected) in [("ok", "failed", "no space"), ("refused", "ok", "refused")] {
+        let (fixture, planned) = installable().await;
+        fixture.mock(|mock| (mock.install, mock.install_job) = (submit, job));
+        let error = fixture.download(&planned).await.expect_err(expected);
+        let error = error.to_string();
+        assert!(error.contains("install failed"), "{error}");
+        assert!(error.contains(expected), "{error}");
+        assert_eq!(stored(&fixture, &planned).await.state, "failed");
+        fixture.download(&planned).await.expect_err("retry");
+        assert_eq!(fixture.sent(INSTALL), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_disconnect_and_restart_during_install_resume_by_job_id() {
+    let (fixture, planned) = installable().await;
+    fixture.mock(|mock| (mock.install, mock.install_job) = ("slow", "running"));
+    tokio::time::timeout(Duration::from_millis(250), fixture.download(&planned))
+        .await
+        .expect_err("dropped");
+    assert_eq!(fixture.sent(INSTALL), 1);
+    tokio::time::sleep(Duration::from_millis(750)).await;
+
+    let fixture = fixture.restart();
+    let saved = stored(&fixture, &planned).await;
+    assert_eq!(saved.state, "applying");
+    assert_eq!(saved.job_id.as_deref(), Some("13"));
+    // A job that cannot be read, purged or not, is unknown, not failed.
+    for answer in ["lost", "purged"] {
+        fixture.mock(|mock| mock.install_job = answer);
+        let unknown = fixture.download(&planned).await.expect("unknown");
+        assert_eq!(unknown.status, "indeterminate");
+    }
+    fixture.mock(|mock| mock.install_job = "ok");
+    let done = fixture.download(&planned).await.expect("resume");
+    assert_eq!(done.status, "installed");
+    // Once seen to finish, a purged job changes nothing.
+    fixture.mock(|mock| mock.install_job = "purged");
+    let again = fixture.download(&planned).await.expect("again");
+    assert_eq!(again.status, "installed");
+    assert_eq!(fixture.sent(DOWNLOAD), 1);
+    assert_eq!(fixture.sent(INSTALL), 1);
+}
+
+#[tokio::test]
+async fn a_lost_install_submission_is_indeterminate_and_never_resent() {
+    let (fixture, planned) = installable().await;
+    fixture.mock(|mock| mock.install = "lost");
+    let unknown = fixture.download(&planned).await.expect("unknown");
+    assert_eq!(unknown.status, "indeterminate");
+    assert_eq!(unknown.job_id, None);
+
+    let fixture = fixture.restart();
+    let retry = fixture.download(&planned).await.expect("retry");
+    assert_eq!(retry.status, "indeterminate");
+    assert_eq!(stored(&fixture, &planned).await.state, "applying");
+
+    // Only the running version settles it.
+    fixture.mock(|mock| mock.rebooted = true);
+    let upgraded = fixture.download(&planned).await.expect("upgraded");
+    assert_eq!(upgraded.status, "upgraded");
+    assert_eq!(fixture.sent(INSTALL), 1);
+}
+
+#[tokio::test]
+async fn nothing_is_installed_on_a_device_that_changed_during_the_download() {
+    let (fixture, planned) = approved().await;
+    fixture.mock(|mock| mock.job = "running");
+    let cancellation = CancellationToken::new();
+    let call = fixture.service.apply_panos_upgrade(
+        download_input(&planned),
+        None,
+        "planner",
+        cancellation.clone(),
+    );
+    let cancel = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        cancellation.cancel();
+    };
+    tokio::join!(call, cancel).0.expect_err("cancelled");
+
+    fixture.mock(|mock| (mock.job, mock.on_disk, mock.replaced) = ("ok", true, true));
+    let error = fixture.download(&planned).await.expect_err("replaced");
+    assert!(error.to_string().contains("not the one"), "{error}");
+    assert_eq!(fixture.sent(INSTALL), 0);
 }
