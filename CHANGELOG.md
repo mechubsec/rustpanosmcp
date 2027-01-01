@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `rust-panosmcp state resolve-upgrade` closes an upgrade plan stuck `applying` or
+  `indeterminate` as `failed`, so its owner can plan the device again. It runs with the server
+  stopped, is audited and contacts no device. (#330)
 - `check_panos_software` refreshes the device's software version list (`request system software
   check`) and returns it. A token must name it explicitly. (#330)
 - `get_panos_disk_space` reports size, used and free space per filesystem. (#330)

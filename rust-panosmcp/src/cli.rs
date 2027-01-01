@@ -220,6 +220,23 @@ pub enum StateAction {
         #[arg(long)]
         confirmation: String,
     },
+    /// Close an upgrade plan stuck `applying` or `indeterminate` as failed.
+    ///
+    /// Run with the server stopped, as its service user. Contacts no device.
+    ResolveUpgrade {
+        /// Absolute private mutation-state path.
+        #[arg(long)]
+        state_file: PathBuf,
+        /// Exact upgrade plan identifier.
+        #[arg(long)]
+        plan_id: String,
+        /// Inventory device name the plan is for.
+        #[arg(long)]
+        device: String,
+        /// Exact `ABANDON <plan-id>` confirmation.
+        #[arg(long)]
+        confirmation: String,
+    },
 }
 
 /// Manually verified PAN-OS terminal outcome.

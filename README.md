@@ -123,7 +123,7 @@ A client on the same machine can instead start the server over stdio with `rust-
 
 A change goes through `create_panos_change_set`, `approve_panos_change_set` and `apply_panos_change_set`, then validate and commit or discard. The approver must be a different token, minted with `--actor-type human`.
 
-A software upgrade is planned with `plan_panos_upgrade`, read with `get_panos_upgrade_plan` and approved with `approve_panos_upgrade`, under the same approver rule. `apply_panos_upgrade` then downloads and installs the image. Nothing reboots yet: reboot the firewall yourself and call it again to record the upgrade. A token granted it will also cover reboot once that ships ([#330](https://github.com/mechubsec/rustpanosmcp/issues/330)).
+A software upgrade is planned with `plan_panos_upgrade`, read with `get_panos_upgrade_plan` and approved with `approve_panos_upgrade`, under the same approver rule. `apply_panos_upgrade` then downloads and installs the image. Nothing reboots yet: reboot the firewall yourself and call it again to record the upgrade. A plan stuck `applying` or `indeterminate` is closed with the offline [`state resolve-upgrade`](docs/OPERATIONS.md#stuck-upgrade-plans) command. A token granted it will also cover reboot once that ships ([#330](https://github.com/mechubsec/rustpanosmcp/issues/330)).
 
 The [reference](docs/reference.md) lists all 34 tools and covers configuration, command policy, audit logging, security, all flags and the other documents.
 
