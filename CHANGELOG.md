@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A configuration node that does not exist yet reads as empty instead of failing with
+  `object-not-present`. On a new firewall, one missing `mutation.allowed_xpath_roots` entry made
+  `get_candidate_fingerprint` and every change set fail, so the first object under it could not be
+  planned. The config read and list tools answer an empty result for a missing node too.
+
 ### Added
 
 - `check_panos_software` refreshes the device's software version list (`request system software

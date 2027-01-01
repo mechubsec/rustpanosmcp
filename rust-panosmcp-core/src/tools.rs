@@ -1128,17 +1128,7 @@ impl PanosService {
                 ));
             }
             let scan = scan_config_entries(&bytes, 0, usize::MAX, LIST_CONTAINER_ENTRY_DEPTH)?;
-            match ensure_scan_success(&input.device, &bytes, &scan) {
-                Ok(()) => {}
-                // A missing node is how PAN-OS answers "no EDLs configured".
-                Err(PanosMcpError::Api { message, .. }) if message == "No such node" => {
-                    return Ok(GetPanosFeedStatusOutput {
-                        device: input.device,
-                        feeds: Vec::new(),
-                    });
-                }
-                Err(error) => return Err(error),
-            }
+            ensure_scan_success(&input.device, &bytes, &scan)?;
 
             let mut feeds = Vec::new();
             for entry in &scan.entries {
