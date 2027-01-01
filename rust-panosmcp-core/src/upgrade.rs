@@ -14,8 +14,8 @@ use crate::{
     PanosMcpError, Result,
     client::{PanosClient, SoftwareVerb},
     mutation::{
-        UPGRADE_ACTION_KIND, coord_error, is_upgrade_record, new_operation_id, now_unix,
-        token_approver,
+        APPROVAL_TTL_SECS, MAX_CHANGE_SETS, MAX_STATE_BYTES, UPGRADE_ACTION_KIND, coord_error,
+        is_upgrade_record, new_operation_id, now_unix, token_approver,
     },
     observability::AuditScope,
     tools::{
@@ -28,12 +28,15 @@ use crate::{
         parse_job_id, parse_software_entries, parse_unfinished_jobs,
     },
 };
-use mecmcp_changeset::{ApplyHandle, ChangeSetRecord, ChangeSetState, ChangesetCoordinator};
+use mecmcp_changeset::{
+    ApplyHandle, ChangeSetRecord, ChangeSetState, ChangesetCoordinator, OperationLimits,
+    StagedRecovery,
+};
 use rust_panosmcp_auth::CallerContext;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 use tokio::sync::OwnedMutexGuard;
 use tokio_util::sync::CancellationToken;
 
@@ -836,6 +839,76 @@ impl PanosService {
         PanosUpgradePlan::from_record(&record)?;
         Ok(record)
     }
+}
+
+/// Close an upgrade plan stuck `applying` (which includes one reported
+/// `indeterminate`) as `failed`, so its owner can plan the device again.
+///
+/// Offline only: the coordinator refuses a state file a running server holds.
+/// Nothing is sent to a device, and the outcome on the device stays unknown.
+/// `confirmation` must be exactly `ABANDON <plan_id>`.
+pub async fn abandon_persisted_upgrade(
+    state_file: &Path,
+    plan_id: &str,
+    device: &str,
+    confirmation: &str,
+) -> Result<PanosUpgradePlan> {
+    let mut audit = upgrade_audit(None, "state_resolve_upgrade", "abandon", device);
+    audit.meta("plan_id", plan_id.to_owned());
+    let result = async {
+        if confirmation != format!("ABANDON {plan_id}") {
+            return Err(refuse("confirmation must be exactly 'ABANDON <plan-id>'"));
+        }
+        // `Retain`, as the server loads it: the default would also rewrite
+        // staged config operations in the same file.
+        let coordinator = ChangesetCoordinator::load_with_recovery(
+            Some(state_file),
+            OperationLimits {
+                max_change_sets: MAX_CHANGE_SETS,
+                max_state_bytes: MAX_STATE_BYTES,
+                ..OperationLimits::default()
+            },
+            Duration::from_secs(APPROVAL_TTL_SECS),
+            false,
+            StagedRecovery::Retain,
+        )
+        .map_err(coord_error)?;
+        let mut record = coordinator
+            .change_set(plan_id, device)
+            .await
+            .map_err(coord_error)?;
+        let plan = PanosUpgradePlan::from_record(&record)?;
+        audit.meta("owner", plan.owner);
+        audit.meta("digest", plan.plan_digest);
+        audit.meta("target_version", plan.target_version);
+        let step = match Progress::of(record.task_id.as_deref()) {
+            Progress::Download(_) => "download",
+            Progress::Install(_) => "install",
+            Progress::Installed(_) => "installed",
+        };
+        audit.meta("step", step);
+        if let Some(job_id) = plan.job_id {
+            audit.meta("job_id", job_id);
+        }
+        if record.state != ChangeSetState::Applying {
+            return Err(refuse(format!(
+                "the plan is {}; only an applying plan can be abandoned",
+                record.state.as_str()
+            )));
+        }
+        record.state = ChangeSetState::Failed;
+        coordinator
+            .update_change_set(record.clone())
+            .await
+            .map_err(coord_error)?;
+        PanosUpgradePlan::from_record(&record)
+    }
+    .await;
+    match &result {
+        Ok(_) => audit.succeed(),
+        Err(e) => audit.fail(e),
+    }
+    result
 }
 
 fn mark_of(verb: SoftwareVerb) -> &'static str {

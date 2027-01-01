@@ -317,6 +317,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )?;
                 println!("{}", serde_json::to_string_pretty(&output)?);
             }
+            Command::State {
+                action:
+                    StateAction::ResolveUpgrade {
+                        state_file,
+                        plan_id,
+                        device,
+                        confirmation,
+                    },
+            } => {
+                let plan = rust_panosmcp_core::upgrade::abandon_persisted_upgrade(
+                    &state_file,
+                    &plan_id,
+                    &device,
+                    &confirmation,
+                )
+                .await?;
+                println!("{}", serde_json::to_string_pretty(&plan)?);
+            }
         }
         return Ok(());
     }

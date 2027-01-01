@@ -346,6 +346,38 @@ the job, candidate fingerprint, and live PAN-OS lock, remove the lock if
 required, then use the exact offline-resolution confirmation documented in
 `PHASE3_OPERATIONS.md`.
 
+## Stuck upgrade plans
+
+An upgrade plan that is `applying`, including one `apply_panos_upgrade` reports
+as `indeterminate`, never expires and stops its owner from planning the device
+again. The server never retries it. First try `apply_panos_upgrade` once more: it
+only re-reads the device or follows the saved job, and it closes the plan itself
+when the device runs the target.
+
+If the plan stays stuck:
+
+1. Check the firewall's jobs (`show jobs all`), software list and running
+   version by hand. The command below does not, and an install that was asked
+   for may still be running or may already be waiting for a reboot.
+2. Stop the server.
+3. As the service user (so the state file keeps its owner), run:
+
+   ```bash
+   rust-panosmcp state resolve-upgrade \
+     --state-file /var/lib/rust-panosmcp/mutation-state.json \
+     --plan-id PLAN_ID --device DEVICE \
+     --confirmation "ABANDON PLAN_ID"
+   ```
+
+4. Start the server.
+
+The plan becomes `failed`. That records that it was given up, not that the
+upgrade failed on the device. Nothing is sent to any device. The owner may then
+make a new plan, which goes through approval again. The command writes a
+`state_resolve_upgrade` audit event with the plan, owner, digest, step and job
+ID; pass the server's `--audit-*` flags before `state` to send it to the same
+audit destination. It refuses while a server holds the state file.
+
 ## Subscribing to a mecfeedmcp feed
 
 Stage the external-list entry through the normal change-set flow

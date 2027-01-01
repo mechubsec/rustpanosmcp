@@ -16,6 +16,7 @@ use rust_panosmcp_core::{
     upgrade::{
         ApplyPanosUpgradeInput, ApprovePanosUpgradeInput, GetPanosUpgradePlanInput,
         PanosUpgradeApply, PanosUpgradePlan, PlanPanosUpgradeInput, PlanPanosUpgradeOutput,
+        abandon_persisted_upgrade,
     },
 };
 use std::{
@@ -808,4 +809,50 @@ async fn nothing_is_installed_on_a_device_that_changed_during_the_download() {
     let error = fixture.download(&planned).await.expect_err("replaced");
     assert!(error.to_string().contains("not the one"), "{error}");
     assert_eq!(fixture.sent(INSTALL), 0);
+}
+
+#[tokio::test]
+async fn an_operator_can_abandon_a_stuck_plan_offline_without_contacting_the_device() {
+    let (fixture, planned) = approved().await;
+    fixture.mock(|mock| mock.submit = "lost");
+    let unknown = fixture.download(&planned).await.expect("unknown");
+    assert_eq!(unknown.status, "indeterminate");
+
+    let Fixture {
+        directory,
+        device,
+        service: running,
+    } = fixture;
+    let state = directory.path().join("mutation-state.json");
+    let confirmation = format!("ABANDON {}", planned.plan_id);
+    let abandon = async |confirmation: &str| {
+        abandon_persisted_upgrade(&state, &planned.plan_id, "test-fw", confirmation).await
+    };
+
+    let held = abandon(&confirmation).await.expect_err("server running");
+    assert!(held.to_string().contains("holds"), "{held}");
+    drop(running);
+    let wrong = abandon("ABANDON").await.expect_err("confirmation");
+    assert!(wrong.to_string().contains("confirmation"), "{wrong}");
+
+    let sent = device.commands.lock().expect("commands").len();
+    assert_eq!(
+        abandon(&confirmation).await.expect("abandon").state,
+        "failed"
+    );
+    let again = abandon(&confirmation).await.expect_err("terminal");
+    assert!(again.to_string().contains("only an applying"), "{again}");
+    assert_eq!(device.commands.lock().expect("commands").len(), sent);
+
+    let service = service(directory.path(), true);
+    let fixture = Fixture {
+        directory,
+        device,
+        service,
+    };
+    let retry = fixture.download(&planned).await.expect_err("spent");
+    assert!(retry.to_string().contains("failed"), "{retry}");
+    assert_eq!(fixture.sent(DOWNLOAD), 1);
+    // The block is gone: the same principal can plan the device again.
+    fixture.plan("11.1.4").await.expect("new plan");
 }
