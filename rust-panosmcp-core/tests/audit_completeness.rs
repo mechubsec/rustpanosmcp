@@ -28,7 +28,10 @@ use rust_panosmcp_core::{
         ListPanosRulebaseEntriesInput, PanosLogType, PanosService, QueryPanosLogsInput,
         RulebaseKind, TestPanosSecurityPolicyMatchInput,
     },
-    upgrade::{ApprovePanosUpgradeInput, GetPanosUpgradePlanInput, PlanPanosUpgradeInput},
+    upgrade::{
+        ApplyPanosUpgradeInput, ApprovePanosUpgradeInput, GetPanosUpgradePlanInput,
+        PlanPanosUpgradeInput,
+    },
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -558,6 +561,19 @@ async fn all_tools_emit_audit_events() {
             },
             None,
             "reviewer",
+        )
+        .await;
+
+    let _ = service
+        .apply_panos_upgrade(
+            ApplyPanosUpgradeInput {
+                device: "test-fw".to_owned(),
+                plan_id: "0".repeat(32),
+                expected_digest: format!("sha256:{}", "0".repeat(64)),
+            },
+            None,
+            "test-principal",
+            cancel.clone(),
         )
         .await;
 

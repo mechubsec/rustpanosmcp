@@ -119,13 +119,13 @@ A client on the same machine can instead start the server over stdio with `rust-
 | `--allowed-host` and `--allowed-origin` | Host names and web origins to accept on a network |
 | `--lab-mode` | Waive the second approver. Labs only |
 
-`--tools '*'` grants the read tools except `query_panos_logs`, `check_panos_software` and the three upgrade tools. Name those, and every change tool, explicitly. Manage tokens with `rust-panosmcp token list`, `rotate`, `revoke` and `set-scopes`.
+`--tools '*'` grants the read tools except `query_panos_logs`, `check_panos_software` and the four upgrade tools. Name those, and every change tool, explicitly. Manage tokens with `rust-panosmcp token list`, `rotate`, `revoke` and `set-scopes`.
 
 A change goes through `create_panos_change_set`, `approve_panos_change_set` and `apply_panos_change_set`, then validate and commit or discard. The approver must be a different token, minted with `--actor-type human`.
 
-A software upgrade is planned with `plan_panos_upgrade`, read with `get_panos_upgrade_plan` and approved with `approve_panos_upgrade`, under the same approver rule. Nothing applies an upgrade yet ([#330](https://github.com/mechubsec/rustpanosmcp/issues/330)).
+A software upgrade is planned with `plan_panos_upgrade`, read with `get_panos_upgrade_plan` and approved with `approve_panos_upgrade`, under the same approver rule. `apply_panos_upgrade` then downloads the image; nothing installs or reboots yet, and a token granted it will also cover install and reboot once they ship ([#330](https://github.com/mechubsec/rustpanosmcp/issues/330)).
 
-The [reference](docs/reference.md) lists all 33 tools and covers configuration, command policy, audit logging, security, all flags and the other documents.
+The [reference](docs/reference.md) lists all 34 tools and covers configuration, command policy, audit logging, security, all flags and the other documents.
 
 ## Version history
 

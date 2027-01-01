@@ -263,6 +263,35 @@ impl PanosClient {
         .await
     }
 
+    /// Ask PAN-OS to download one software image, returning the raw job
+    /// response. The version is the only variable part and its charset
+    /// excludes every XML metacharacter.
+    pub(crate) async fn download_software(
+        &self,
+        version: &str,
+        cancellation: CancellationToken,
+    ) -> Result<PanosResponse> {
+        if version.is_empty()
+            || version.len() > 32
+            || !version
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
+        {
+            return Err(PanosMcpError::Policy {
+                field: "target_version",
+                reason: "not a PAN-OS version".to_owned(),
+            });
+        }
+        let command = format!(
+            "<request><system><software><download><version>{version}</version></download></software></system></request>"
+        );
+        self.post(
+            vec![("type", "op".to_owned()), ("cmd", command)],
+            cancellation,
+        )
+        .await
+    }
+
     /// Execute an external-list `<request>` command for one named EDL.
     ///
     /// This is the one parameterised `<request>` path, which is why it is not

@@ -38,7 +38,7 @@ pub(crate) const HA_STATE_COMMAND: &str =
 const LICENSE_INFO_COMMAND: &str = "<request><license><info></info></license></request>";
 const CONTENT_INFO_COMMAND: &str =
     "<request><content><upgrade><info></info></upgrade></content></request>";
-const SOFTWARE_INFO_COMMAND: &str =
+pub(crate) const SOFTWARE_INFO_COMMAND: &str =
     "<request><system><software><info></info></software></system></request>";
 pub(crate) const SOFTWARE_CHECK_COMMAND: &str =
     "<request><system><software><check></check></software></system></request>";
