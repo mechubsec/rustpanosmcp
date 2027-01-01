@@ -14,6 +14,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_panos_disk_space` reports size, used and free space per filesystem. (#330)
 - `plan_panos_upgrade` plans a software upgrade of a standalone firewall and returns a plan digest.
   It downloads, installs and reboots nothing. A token must name it explicitly. (#330)
+- `approve_panos_upgrade` lets a second principal approve the exact digest of an upgrade plan, and
+  `get_panos_upgrade_plan` reads it. `--lab-mode` records a waiver instead. Both must be named
+  explicitly. (#330)
+
+### Changed
+
+- `plan_panos_upgrade` stores the plan and returns a `plan_id`; `plan_digest` now also binds the
+  planner. It refuses a target older than the running version. A pending plan counts as the
+  planner's one pending change set on that device. (#330)
 
 ## [0.19.3] - 2026-12-28
 
