@@ -28,6 +28,7 @@ pub type CallerContext = CallerCtx<MutationGrant>;
 /// Exact tool registry used to validate token scopes.
 pub const KNOWN_TOOLS: &[&str] = &[
     "apply_panos_change_set",
+    "apply_panos_upgrade",
     "approve_panos_change_set",
     "approve_panos_upgrade",
     "check_panos_software",
@@ -67,6 +68,7 @@ pub const MUTATION_TOOLS: &[&str] = &[
     "check_panos_software",
     "commit_panos_candidate",
     "apply_panos_change_set",
+    "apply_panos_upgrade",
     "approve_panos_change_set",
     "approve_panos_upgrade",
     "create_panos_change_set",

@@ -509,7 +509,7 @@ async fn diff_panos_candidate_redacts_the_change_summary() {
 ///   `get_panos_content_status`, `get_panos_software_status`,
 ///   `list_panorama_device_groups`, `list_panorama_templates`,
 ///   `plan_panos_upgrade`, `approve_panos_upgrade`,
-///   `get_panos_upgrade_plan`: each parses
+///   `get_panos_upgrade_plan`, `apply_panos_upgrade`: each parses
 ///   only named, non-secret fields out of the device response (status/
 ///   version/serial/date strings) into a typed struct -- none retains a raw
 ///   `ConfigEntry.xml` or free-text field, so there is no redaction call to

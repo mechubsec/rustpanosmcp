@@ -1,11 +1,16 @@
-//! Governed PAN-OS software upgrade (issue #330). Only the plan and approve
-//! steps exist: nothing here downloads, installs or reboots.
+//! Governed PAN-OS software upgrade (issue #330). Plan, approve and the
+//! download step of apply exist: nothing here installs or reboots.
 //!
 //! A plan is stored as a change-set record in the shared coordinator, so it is
 //! approved, waived and expired by the same rules as a config change set.
+//!
+//! Download progress lives in that record too. `applying` is claimed before
+//! the device is asked to download, and `task_id` holds the job ID. A record
+//! that is already `applying` is only ever followed, never submitted again.
 
 use crate::{
     PanosMcpError, Result,
+    client::PanosClient,
     mutation::{
         UPGRADE_ACTION_KIND, coord_error, is_upgrade_record, new_operation_id, now_unix,
         token_approver,
@@ -13,21 +18,26 @@ use crate::{
     observability::AuditScope,
     tools::{
         DISK_SPACE_COMMAND, HA_STATE_COMMAND, PanosService, SOFTWARE_CHECK_COMMAND,
-        SYSTEM_INFO_COMMAND,
+        SOFTWARE_INFO_COMMAND, SYSTEM_INFO_COMMAND,
     },
     version_advisory::PanosVersion,
     xml::{
         DiskSpaceEntry, HaState, hex_digest, parse_device_facts, parse_disk_space, parse_ha_state,
-        parse_software_entries, parse_unfinished_jobs,
+        parse_job_id, parse_software_entries, parse_unfinished_jobs,
     },
 };
-use mecmcp_changeset::{ChangeSetRecord, ChangeSetState};
+use mecmcp_changeset::{ApplyHandle, ChangeSetRecord, ChangeSetState, ChangesetCoordinator};
 use rust_panosmcp_auth::CallerContext;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::{sync::Arc, time::Duration};
+use tokio::sync::OwnedMutexGuard;
 use tokio_util::sync::CancellationToken;
 
+const DOWNLOAD_TOOL: &str = "apply_panos_upgrade";
+/// How long one call follows a download before reporting it as still running.
+const DOWNLOAD_WAIT: Duration = Duration::from_secs(60);
 const ALL_JOBS_COMMAND: &str = "<show><jobs><all></all></jobs></show>";
 const BACKUP_WARNING: &str = "Configuration reads from this server are redacted and cannot \
     serve as a backup. Before upgrading, export the configuration from the firewall itself.";
@@ -64,6 +74,52 @@ pub struct GetPanosUpgradePlanInput {
     pub plan_id: String,
 }
 
+/// Input for `apply_panos_upgrade`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApplyPanosUpgradeInput {
+    /// Exact inventory device name.
+    pub device: String,
+    /// Plan identifier returned by `plan_panos_upgrade`.
+    pub plan_id: String,
+    /// Exact approved digest.
+    pub expected_digest: String,
+}
+
+/// Result of `apply_panos_upgrade`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PanosUpgradeApply {
+    /// Plan identifier.
+    pub plan_id: String,
+    /// Exact inventory device name.
+    pub device: String,
+    /// Image that was asked for.
+    pub target_version: String,
+    /// `downloaded`, `downloading` or `indeterminate`.
+    pub status: String,
+    /// PAN-OS download job, when its ID is known.
+    pub job_id: Option<String>,
+    /// What to do next, for a status other than `downloaded`.
+    pub details: Option<String>,
+}
+
+/// What the device showed about a download.
+enum Observed {
+    Downloaded,
+    Downloading,
+    Indeterminate,
+    Failed(String),
+}
+
+/// What the device says about itself and the target image, after every
+/// refusal that does not depend on a stored plan.
+struct Inspection {
+    serial: String,
+    current_version: String,
+    image_downloaded: bool,
+    ha: HaState,
+}
+
 /// A stored upgrade plan: what its digest covers and where approval stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct PanosUpgradePlan {
@@ -81,8 +137,11 @@ pub struct PanosUpgradePlan {
     pub target_version: String,
     /// SHA-256 over owner, device, serial, current version and target version.
     pub plan_digest: String,
-    /// Planned, approved, expired or cancelled.
+    /// Planned, approved, applying (download not yet settled), applied
+    /// (downloaded), failed, expired or cancelled.
     pub state: String,
+    /// PAN-OS download job, once known.
+    pub job_id: Option<String>,
     /// Independent approver, when approved by one.
     pub approver: Option<String>,
     /// `lab-mode` when approval was waived rather than given.
@@ -117,6 +176,7 @@ impl PanosUpgradePlan {
             target_version: field("target_version")?,
             plan_digest: record.digest.clone(),
             state: record.state.as_str().to_owned(),
+            job_id: record.task_id.clone(),
             approver: approval.and_then(|approval| approval.approver.clone()),
             approval_waiver: approval
                 .and_then(|approval| approval.waived.as_ref())
@@ -205,66 +265,12 @@ impl PanosService {
     ) -> Result<PlanPanosUpgradeOutput> {
         let client = self.client(&input.device)?;
 
-        // Refusals that need no update server come first.
-        let ha = parse_ha_state(
-            &client
-                .operational(HA_STATE_COMMAND, cancellation.clone())
-                .await?,
-        )?;
-        if ha.enabled.as_deref() != Some("no") {
-            return Err(refuse(
-                "HA is enabled or its state is unknown; only standalone firewalls can be upgraded",
-            ));
-        }
-        if client.check_pending_changes(cancellation.clone()).await? {
-            return Err(refuse(
-                "the candidate configuration has uncommitted changes; commit or discard them first",
-            ));
-        }
-        let jobs = client
-            .operational(ALL_JOBS_COMMAND, cancellation.clone())
-            .await?;
-        let running_jobs = parse_unfinished_jobs(&jobs)?;
-        if !running_jobs.is_empty() {
-            return Err(refuse(format!(
-                "another job is running: {}",
-                running_jobs.join(", ")
-            )));
-        }
-
-        let software = client
-            .fixed_op(SOFTWARE_CHECK_COMMAND, cancellation.clone())
-            .await?;
-        let image = parse_software_entries(&software)?
-            .into_iter()
-            .find(|entry| entry.version.as_deref() == Some(input.target_version.as_str()))
-            .ok_or_else(|| refuse("the target version is not in the device's software list"))?;
-
-        let info = client
-            .operational(SYSTEM_INFO_COMMAND, cancellation.clone())
-            .await?;
-        let facts = parse_device_facts(&info)?;
-        let (Some(serial), Some(current_version)) = (facts.serial, facts.software_version) else {
-            return Err(PanosMcpError::Xml(
-                "system info reports no serial or software version".to_owned(),
-            ));
-        };
-        if current_version == input.target_version {
-            return Err(refuse("the device already runs the target version"));
-        }
-        let (Some(current), Some(target)) = (
-            PanosVersion::parse(&current_version),
-            PanosVersion::parse(&input.target_version),
-        ) else {
-            return Err(refuse(
-                "cannot compare the running and target versions, so a downgrade cannot be ruled out",
-            ));
-        };
-        if target < current {
-            return Err(refuse(
-                "the target version is older than the running version; downgrades are not supported",
-            ));
-        }
+        let Inspection {
+            serial,
+            current_version,
+            image_downloaded,
+            ha,
+        } = inspect(&client, &input.target_version, cancellation.clone()).await?;
 
         let disk = client.fixed_op(DISK_SPACE_COMMAND, cancellation).await?;
         let filesystems = parse_disk_space(&disk)?;
@@ -287,11 +293,11 @@ impl PanosService {
             serial,
             current_version,
             target_version: input.target_version,
-            image_downloaded: image.downloaded.as_deref() == Some("yes"),
+            image_downloaded,
             filesystems,
             ha,
             pending_changes: false,
-            running_jobs,
+            running_jobs: Vec::new(),
             plan_id: stored.plan_id,
             plan_digest: stored.plan_digest,
             state: stored.state,
@@ -416,6 +422,224 @@ impl PanosService {
         result
     }
 
+    /// Apply an approved plan: today, download its image or follow the download
+    /// already started for it. The device is asked to download at most once per plan.
+    /// Nothing is installed or rebooted.
+    pub async fn apply_panos_upgrade(
+        &self,
+        input: ApplyPanosUpgradeInput,
+        ctx: Option<&CallerContext>,
+        owner: &str,
+        cancellation: CancellationToken,
+    ) -> Result<PanosUpgradeApply> {
+        let mut audit = upgrade_audit(ctx, DOWNLOAD_TOOL, "download", &input.device);
+        audit.meta("plan_id", input.plan_id.clone());
+        audit.meta("digest", input.expected_digest.clone());
+        let result = self.run_download(input, ctx, owner, cancellation).await;
+        match &result {
+            Ok(download) => {
+                audit.meta("target_version", download.target_version.clone());
+                audit.meta("status", download.status.clone());
+                if let Some(job_id) = &download.job_id {
+                    audit.meta("job_id", job_id.clone());
+                }
+                audit.succeed();
+            }
+            Err(e) => audit.fail(e),
+        }
+        result
+    }
+
+    async fn run_download(
+        &self,
+        input: ApplyPanosUpgradeInput,
+        ctx: Option<&CallerContext>,
+        owner: &str,
+        cancellation: CancellationToken,
+    ) -> Result<PanosUpgradeApply> {
+        // Ownership and digest are fixed at creation, so they are safe to
+        // check before waiting for the device.
+        let record = self.upgrade_record(&input.plan_id, &input.device).await?;
+        if record.owner != owner {
+            return Err(refuse("only the principal that made the plan may apply it"));
+        }
+        if record.digest != input.expected_digest {
+            return Err(refuse("expected_digest does not match the plan"));
+        }
+        let client = self.client(&input.device)?;
+        let guard = self
+            .mutations
+            .device_guard(&client.mutation_lock_key(), &cancellation)
+            .await
+            .map_err(coord_error)?;
+        let mut record = self.upgrade_record(&input.plan_id, &input.device).await?;
+        self.expire_if_overdue(&mut record).await?;
+        let plan = PanosUpgradePlan::from_record(&record)?;
+
+        let observed = match record.state {
+            ChangeSetState::Applied => Observed::Downloaded,
+            ChangeSetState::Applying => {
+                self.resume_download(&client, &record, &plan, cancellation)
+                    .await?
+            }
+            ChangeSetState::Approved => {
+                let mut audit = step_audit(ctx, "download-recheck", &record, &plan);
+                let checked = async {
+                    let found =
+                        inspect(&client, &plan.target_version, cancellation.clone()).await?;
+                    if found.serial != plan.serial || found.current_version != plan.current_version
+                    {
+                        return Err(refuse(
+                            "the device no longer matches the approved plan; plan again",
+                        ));
+                    }
+                    if cancellation.is_cancelled() {
+                        return Err(PanosMcpError::Cancelled);
+                    }
+                    Ok(found.image_downloaded)
+                }
+                .await;
+                match &checked {
+                    Ok(_) => audit.succeed(),
+                    Err(e) => audit.fail(e),
+                }
+                let already_downloaded = checked?;
+                // The claim re-checks approval and expiry, and is saved before
+                // the device is asked for anything.
+                record = self
+                    .mutations
+                    .claim_change_set_for_apply(&record.id, &record.device, ApplyHandle::None)
+                    .await
+                    .map_err(coord_error)?;
+                if already_downloaded {
+                    Observed::Downloaded
+                } else {
+                    // Detached, so a dropped request cannot lose the job ID.
+                    let submission = tokio::spawn(submit_download(
+                        Arc::clone(&self.mutations),
+                        Arc::clone(&client),
+                        step_audit(ctx, "download-submit", &record, &plan),
+                        record.clone(),
+                        plan.target_version.clone(),
+                        guard,
+                    ));
+                    let (submitted, _guard) = submission.await.map_err(|error| {
+                        PanosMcpError::Configuration(format!("download task failed: {error}"))
+                    })?;
+                    match submitted {
+                        Ok(job_id) => {
+                            record.task_id = Some(job_id.clone());
+                            follow(&client, &job_id, &plan.target_version, cancellation).await?
+                        }
+                        // PAN-OS answered with an error: no job was created.
+                        Err(error @ PanosMcpError::Api { .. }) => {
+                            Observed::Failed(error.to_string())
+                        }
+                        Err(_) => {
+                            reconcile(&client, &plan.target_version, false, cancellation).await
+                        }
+                    }
+                }
+            }
+            _ => {
+                return Err(refuse(format!(
+                    "the plan is {}; an approved plan is required",
+                    record.state.as_str()
+                )));
+            }
+        };
+        self.settle_download(ctx, record, plan, observed).await
+    }
+
+    /// Follow a download that an earlier call, or an earlier run of this
+    /// server, started. Never submits.
+    async fn resume_download(
+        &self,
+        client: &PanosClient,
+        record: &ChangeSetRecord,
+        plan: &PanosUpgradePlan,
+        cancellation: CancellationToken,
+    ) -> Result<Observed> {
+        let info = client
+            .operational(SYSTEM_INFO_COMMAND, cancellation.clone())
+            .await
+            .and_then(|response| parse_device_facts(&response));
+        match info {
+            Ok(facts) if facts.serial.as_deref() == Some(plan.serial.as_str()) => {}
+            Ok(facts) if facts.serial.is_some() => {
+                return Ok(Observed::Failed(
+                    "the device behind this name is not the one in the plan".to_owned(),
+                ));
+            }
+            Err(PanosMcpError::Cancelled) => return Err(PanosMcpError::Cancelled),
+            _ => return Ok(Observed::Indeterminate),
+        }
+        match &record.task_id {
+            Some(job_id) => follow(client, job_id, &plan.target_version, cancellation).await,
+            None => Ok(reconcile(client, &plan.target_version, true, cancellation).await),
+        }
+    }
+
+    /// Record a final outcome and report it.
+    async fn settle_download(
+        &self,
+        ctx: Option<&CallerContext>,
+        mut record: ChangeSetRecord,
+        plan: PanosUpgradePlan,
+        observed: Observed,
+    ) -> Result<PanosUpgradeApply> {
+        let mut audit = step_audit(ctx, "download-result", &record, &plan);
+        let job_id = record.task_id.clone();
+        let (status, details, state) = match observed {
+            Observed::Downloaded => ("downloaded", None, Some(ChangeSetState::Applied)),
+            Observed::Downloading => (
+                "downloading",
+                Some("call again with the same plan_id to keep following the job"),
+                None,
+            ),
+            Observed::Indeterminate => (
+                "indeterminate",
+                Some(
+                    "the download state is unknown; call again with the same plan_id to \
+                     re-read it. Nothing is downloaded a second time",
+                ),
+                None,
+            ),
+            Observed::Failed(reason) => {
+                record.state = ChangeSetState::Failed;
+                self.mutations
+                    .update_change_set(record)
+                    .await
+                    .map_err(coord_error)?;
+                let error = refuse(format!(
+                    "download failed: {reason}{}; make a new plan to retry",
+                    job_id.map(|id| format!(" (job {id})")).unwrap_or_default()
+                ));
+                audit.fail(&error);
+                return Err(error);
+            }
+        };
+        audit.meta("status", status);
+        if let Some(state) = state
+            && record.state != state
+        {
+            record.state = state;
+            self.mutations
+                .update_change_set(record)
+                .await
+                .map_err(coord_error)?;
+        }
+        audit.succeed();
+        Ok(PanosUpgradeApply {
+            plan_id: plan.plan_id,
+            device: plan.device,
+            target_version: plan.target_version,
+            status: status.to_owned(),
+            job_id,
+            details: details.map(str::to_owned),
+        })
+    }
+
     async fn upgrade_record(&self, plan_id: &str, device: &str) -> Result<ChangeSetRecord> {
         let record = self
             .mutations
@@ -425,6 +649,218 @@ impl PanosService {
         PanosUpgradePlan::from_record(&record)?;
         Ok(record)
     }
+}
+
+/// Ask for the download and save its job ID, holding the device guard until
+/// both are done.
+async fn submit_download(
+    mutations: Arc<ChangesetCoordinator>,
+    client: Arc<PanosClient>,
+    mut audit: AuditScope,
+    mut record: ChangeSetRecord,
+    version: String,
+    guard: OwnedMutexGuard<()>,
+) -> (Result<String>, OwnedMutexGuard<()>) {
+    let submitted = async {
+        let response = client
+            .download_software(&version, CancellationToken::new())
+            .await?;
+        let job_id = parse_job_id(&response)?;
+        audit.meta("job_id", job_id.clone());
+        record.task_id = Some(job_id.clone());
+        mutations
+            .update_change_set(record)
+            .await
+            .map_err(coord_error)?;
+        Ok(job_id)
+    }
+    .await;
+    match &submitted {
+        Ok(_) => audit.succeed(),
+        Err(e) => audit.fail(e),
+    }
+    (submitted, guard)
+}
+
+/// Read what an upgrade depends on and refuse if the device cannot take one.
+/// Refreshes the software list; changes nothing else.
+async fn inspect(
+    client: &PanosClient,
+    target_version: &str,
+    cancellation: CancellationToken,
+) -> Result<Inspection> {
+    // Refusals that need no update server come first.
+    let ha = parse_ha_state(
+        &client
+            .operational(HA_STATE_COMMAND, cancellation.clone())
+            .await?,
+    )?;
+    if ha.enabled.as_deref() != Some("no") {
+        return Err(refuse(
+            "HA is enabled or its state is unknown; only standalone firewalls can be upgraded",
+        ));
+    }
+    if client.check_pending_changes(cancellation.clone()).await? {
+        return Err(refuse(
+            "the candidate configuration has uncommitted changes; commit or discard them first",
+        ));
+    }
+    let jobs = client
+        .operational(ALL_JOBS_COMMAND, cancellation.clone())
+        .await?;
+    let running_jobs = parse_unfinished_jobs(&jobs)?;
+    if !running_jobs.is_empty() {
+        return Err(refuse(format!(
+            "another job is running: {}",
+            running_jobs.join(", ")
+        )));
+    }
+
+    let software = client
+        .fixed_op(SOFTWARE_CHECK_COMMAND, cancellation.clone())
+        .await?;
+    let image = parse_software_entries(&software)?
+        .into_iter()
+        .find(|entry| entry.version.as_deref() == Some(target_version))
+        .ok_or_else(|| refuse("the target version is not in the device's software list"))?;
+
+    let info = client
+        .operational(SYSTEM_INFO_COMMAND, cancellation.clone())
+        .await?;
+    let facts = parse_device_facts(&info)?;
+    let (Some(serial), Some(current_version)) = (facts.serial, facts.software_version) else {
+        return Err(PanosMcpError::Xml(
+            "system info reports no serial or software version".to_owned(),
+        ));
+    };
+    if current_version == target_version {
+        return Err(refuse("the device already runs the target version"));
+    }
+    let (Some(current), Some(target)) = (
+        PanosVersion::parse(&current_version),
+        PanosVersion::parse(target_version),
+    ) else {
+        return Err(refuse(
+            "cannot compare the running and target versions, so a downgrade cannot be ruled out",
+        ));
+    };
+    if target < current {
+        return Err(refuse(
+            "the target version is older than the running version; downgrades are not supported",
+        ));
+    }
+
+    Ok(Inspection {
+        serial,
+        current_version,
+        image_downloaded: image.downloaded.as_deref() == Some("yes"),
+        ha,
+    })
+}
+
+/// Whether the device's own list says the image is on disk.
+async fn image_on_device(
+    client: &PanosClient,
+    version: &str,
+    cancellation: CancellationToken,
+) -> Result<bool> {
+    let software = client.fixed_op(SOFTWARE_INFO_COMMAND, cancellation).await?;
+    Ok(parse_software_entries(&software)?.iter().any(|entry| {
+        entry.version.as_deref() == Some(version) && entry.downloaded.as_deref() == Some("yes")
+    }))
+}
+
+/// Settle a download whose job cannot be followed, from what the device shows
+/// now. `may_fail` is false straight after a lost submission, when the request
+/// could still be on its way.
+async fn reconcile(
+    client: &PanosClient,
+    version: &str,
+    may_fail: bool,
+    cancellation: CancellationToken,
+) -> Observed {
+    // Jobs are read first: a job that finishes between the reads then shows
+    // its image, rather than looking like a download that never happened.
+    let idle = match client
+        .operational(ALL_JOBS_COMMAND, cancellation.clone())
+        .await
+    {
+        Ok(jobs) => parse_unfinished_jobs(&jobs).is_ok_and(|unfinished| unfinished.is_empty()),
+        Err(_) => false,
+    };
+    match image_on_device(client, version, cancellation).await {
+        Ok(true) => Observed::Downloaded,
+        Ok(false) if may_fail && idle => {
+            Observed::Failed("the image is not on the device and no job is running".to_owned())
+        }
+        _ => Observed::Indeterminate,
+    }
+}
+
+/// Follow a saved download job for a bounded time.
+async fn follow(
+    client: &PanosClient,
+    job_id: &str,
+    version: &str,
+    cancellation: CancellationToken,
+) -> Result<Observed> {
+    let polled = client
+        .poll_job(job_id, DOWNLOAD_WAIT, cancellation.clone())
+        .await;
+    Ok(match polled {
+        Ok(status) if status.result.as_deref() == Some("OK") => {
+            match image_on_device(client, version, cancellation).await {
+                Ok(true) => Observed::Downloaded,
+                Ok(false) => Observed::Failed(
+                    "the job finished but the image is not on the device".to_owned(),
+                ),
+                Err(_) => Observed::Indeterminate,
+            }
+        }
+        Ok(status) => Observed::Failed(
+            status
+                .details
+                .unwrap_or_else(|| "the download job did not succeed".to_owned()),
+        ),
+        Err(PanosMcpError::Timeout {
+            operation: "poll_job",
+        }) => Observed::Downloading,
+        Err(PanosMcpError::Cancelled) => return Err(PanosMcpError::Cancelled),
+        // PAN-OS answered but not about this job, which it may have purged.
+        Err(PanosMcpError::Api { .. }) => reconcile(client, version, true, cancellation).await,
+        Err(_) => Observed::Indeterminate,
+    })
+}
+
+fn approver_of(record: &ChangeSetRecord) -> String {
+    record
+        .approval
+        .as_ref()
+        .and_then(|approval| {
+            approval
+                .approver
+                .clone()
+                .or_else(|| approval.waived.as_ref().map(|waiver| waiver.reason.clone()))
+        })
+        .unwrap_or_default()
+}
+
+/// One audit event for one step of a download.
+fn step_audit(
+    ctx: Option<&CallerContext>,
+    step: &'static str,
+    record: &ChangeSetRecord,
+    plan: &PanosUpgradePlan,
+) -> AuditScope {
+    let mut audit = upgrade_audit(ctx, DOWNLOAD_TOOL, step, &record.device);
+    audit.meta("plan_id", record.id.clone());
+    audit.meta("digest", record.digest.clone());
+    audit.meta("target_version", plan.target_version.clone());
+    audit.meta("approver", approver_of(record));
+    if let Some(job_id) = &record.task_id {
+        audit.meta("job_id", job_id.clone());
+    }
+    audit
 }
 
 fn upgrade_audit(
