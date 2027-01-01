@@ -1,5 +1,5 @@
-//! Governed PAN-OS software upgrade (issue #330). Plan, approve and the
-//! download and install steps of apply exist: nothing here reboots.
+//! Governed PAN-OS software upgrade (issue #330): plan, approve, then apply,
+//! which downloads, installs, reboots and verifies.
 //!
 //! A plan is stored as a change-set record in the shared coordinator, so it is
 //! approved, waived and expired by the same rules as a config change set.
@@ -7,8 +7,9 @@
 //! Progress lives in that record too. `applying` is claimed before the device
 //! is asked for anything, and `task_id` holds the step and its job ID (the
 //! `Progress` type reads it). A step already recorded is only ever followed, never
-//! submitted again. The plan becomes `applied` only once the device runs the
-//! target version.
+//! submitted again. Only a call that starts with a saved finished install
+//! reboots. The plan becomes `applied` only once the device runs the target
+//! version and its auto-commit job succeeded.
 
 use crate::{
     PanosMcpError, Result,
@@ -24,8 +25,9 @@ use crate::{
     },
     version_advisory::PanosVersion,
     xml::{
-        DiskSpaceEntry, HaState, hex_digest, parse_device_facts, parse_disk_space, parse_ha_state,
-        parse_job_id, parse_software_entries, parse_unfinished_jobs,
+        DiskSpaceEntry, HaState, hex_digest, parse_auto_commit, parse_device_facts,
+        parse_disk_space, parse_ha_state, parse_job_id, parse_software_entries,
+        parse_unfinished_jobs,
     },
 };
 use mecmcp_changeset::{
@@ -45,6 +47,10 @@ const APPLY_TOOL: &str = "apply_panos_upgrade";
 const JOB_WAIT: Duration = Duration::from_secs(60);
 const INSTALL_MARK: &str = "install:";
 const INSTALLED_MARK: &str = "installed:";
+const REBOOT_MARK: &str = "reboot:";
+/// How long after approval, or a lab-mode waiver, a reboot may still be sent.
+const REBOOT_WINDOW_SECS: u64 = 4 * 60 * 60;
+const RESTART_COMMAND: &str = "<request><restart><system></system></restart></request>";
 const ALL_JOBS_COMMAND: &str = "<show><jobs><all></all></jobs></show>";
 const BACKUP_WARNING: &str = "Configuration reads from this server are redacted and cannot \
     serve as a backup. Before upgrading, export the configuration from the firewall itself.";
@@ -102,8 +108,9 @@ pub struct PanosUpgradeApply {
     pub device: String,
     /// Image that was asked for.
     pub target_version: String,
-    /// `downloading`, `installing`, `installed` (reboot pending), `upgraded`
-    /// or `indeterminate`. `downloaded` is reported only for a plan applied by
+    /// `downloading`, `installing`, `installed` (reboot pending),
+    /// `rebooting`, `verifying` (waiting for auto-commit), `upgraded` or
+    /// `indeterminate`. `downloaded` is reported only for a plan applied by
     /// a release that stopped after the download.
     pub status: String,
     /// PAN-OS job of the latest step, when its ID is known.
@@ -118,18 +125,27 @@ enum Observed {
     Downloading,
     Installing,
     Installed,
+    /// Installed, but this server may not send the reboot.
+    RebootWithheld(&'static str),
+    Rebooting,
+    Verifying,
     Upgraded,
     Indeterminate,
+    /// The download or install failed.
     Failed(String),
+    /// The plan is over for another reason, given in full.
+    Ended(String),
 }
 
 /// The step a stored plan has reached, as kept in `task_id`: a bare job ID is
 /// the download, `install:<job>` the install (no job once asked for but not
-/// answered) and `installed:<job>` a finished install.
+/// answered), `installed:<job>` a finished install and `reboot:<job>` a reboot
+/// asked for (the job is still the install's), whether or not it was answered.
 enum Progress<'a> {
     Download(Option<&'a str>),
     Install(Option<&'a str>),
     Installed(Option<&'a str>),
+    Reboot(Option<&'a str>),
 }
 
 impl<'a> Progress<'a> {
@@ -141,6 +157,9 @@ impl<'a> Progress<'a> {
         if let Some(id) = task_id.strip_prefix(INSTALLED_MARK) {
             return Self::Installed(job(id));
         }
+        if let Some(id) = task_id.strip_prefix(REBOOT_MARK) {
+            return Self::Reboot(job(id));
+        }
         match task_id.strip_prefix(INSTALL_MARK) {
             Some(id) => Self::Install(job(id)),
             None => Self::Download(job(task_id)),
@@ -149,7 +168,17 @@ impl<'a> Progress<'a> {
 
     fn job_id(&self) -> Option<&'a str> {
         match self {
-            Self::Download(id) | Self::Install(id) | Self::Installed(id) => *id,
+            Self::Download(id) | Self::Install(id) | Self::Installed(id) | Self::Reboot(id) => *id,
+        }
+    }
+
+    /// The install job, which the post-reboot auto-commit must come after.
+    fn install_job(&self) -> Option<u64> {
+        match self {
+            Self::Download(_) => None,
+            Self::Install(id) | Self::Installed(id) | Self::Reboot(id) => {
+                id.and_then(|id| id.parse().ok())
+            }
         }
     }
 }
@@ -475,9 +504,9 @@ impl PanosService {
         result
     }
 
-    /// Apply an approved plan: download its image and install it, or follow the
-    /// step already started. The device is asked to download and to install at
-    /// most once each per plan. Nothing is rebooted.
+    /// Apply an approved plan: download its image, install it, reboot and
+    /// verify, or follow the step already started. The device is asked to
+    /// download, to install and to reboot at most once each per plan.
     pub async fn apply_panos_upgrade(
         &self,
         input: ApplyPanosUpgradeInput,
@@ -543,7 +572,26 @@ impl PanosService {
                 let observed = self
                     .resume(&client, &record, &plan, cancellation.clone())
                     .await?;
-                (observed, guard)
+                // Only an install saved by an earlier call is rebooted, so
+                // the caller picks the moment.
+                if matches!(observed, Observed::Installed)
+                    && matches!(
+                        Progress::of(record.task_id.as_deref()),
+                        Progress::Installed(_)
+                    )
+                {
+                    self.reboot(
+                        ctx,
+                        &client,
+                        &mut record,
+                        &plan,
+                        guard,
+                        cancellation.clone(),
+                    )
+                    .await?
+                } else {
+                    (observed, guard)
+                }
             }
             ChangeSetState::Approved => {
                 let mut audit = step_audit(ctx, "download-recheck", &record, &plan);
@@ -668,6 +716,100 @@ impl PanosService {
         Ok((observed, guard))
     }
 
+    /// Reboot a device whose install an earlier call saw finish. The mark is
+    /// saved before the request, so it is never sent again. A refusal from the
+    /// recheck has sent nothing and leaves the plan applying.
+    async fn reboot(
+        &self,
+        ctx: Option<&CallerContext>,
+        client: &Arc<PanosClient>,
+        record: &mut ChangeSetRecord,
+        plan: &PanosUpgradePlan,
+        guard: OwnedMutexGuard<()>,
+        cancellation: CancellationToken,
+    ) -> Result<(Observed, OwnedMutexGuard<()>)> {
+        let mut audit = step_audit(ctx, "reboot-recheck", record, plan);
+        let checked = async {
+            let found = inspect(client, &plan.target_version, cancellation.clone()).await?;
+            if cancellation.is_cancelled() {
+                return Err(PanosMcpError::Cancelled);
+            }
+            if !found.matches(plan) {
+                return Ok(Some(Observed::Failed(
+                    "the device no longer matches the approved plan".to_owned(),
+                )));
+            }
+            let Some(approval) = record.approval.as_ref() else {
+                return Err(refuse("the plan has no approval record"));
+            };
+            // As the download claim does: a waiver counts only in lab mode.
+            if approval.approver.is_none() && !self.mutations.lab_mode() {
+                return Ok(Some(Observed::RebootWithheld(
+                    "approval was waived by lab mode, which is now off; reboot the firewall \
+                     yourself, then call again with the same plan_id",
+                )));
+            }
+            if !reboot_window_open(approval.approved_at_unix, now_unix()?) {
+                return Ok(Some(Observed::RebootWithheld(
+                    "the approval is more than 4 hours old; reboot the firewall yourself, then \
+                     call again with the same plan_id",
+                )));
+            }
+            Ok(None)
+        }
+        .await;
+        match &checked {
+            Ok(None) => audit.succeed(),
+            Ok(Some(Observed::RebootWithheld(reason))) => audit.fail(refuse(*reason)),
+            Ok(Some(_)) => audit.fail(refuse("the device no longer matches the approved plan")),
+            Err(e) => audit.fail(e),
+        }
+        if let Some(observed) = checked? {
+            return Ok((observed, guard));
+        }
+
+        let mut marked = record.clone();
+        let install_job = Progress::of(record.task_id.as_deref())
+            .job_id()
+            .unwrap_or_default();
+        marked.task_id = Some(format!("{REBOOT_MARK}{install_job}"));
+        let mut audit = step_audit(ctx, "reboot-submit", record, plan);
+        let mutations = Arc::clone(&self.mutations);
+        let client = Arc::clone(client);
+        let saved = marked.clone();
+        // Detached, so a dropped call cannot cut the request off.
+        let task = tokio::spawn(async move {
+            if let Err(error) = mutations.update_change_set(saved).await {
+                let error = coord_error(error);
+                audit.fail(&error);
+                return (Err(error), guard);
+            }
+            let sent = client
+                .fixed_op(RESTART_COMMAND, CancellationToken::new())
+                .await;
+            match &sent {
+                Ok(_) => audit.succeed(),
+                Err(e) => audit.fail(e),
+            }
+            (Ok(sent), guard)
+        });
+        let (sent, guard) = task.await.map_err(|error| {
+            PanosMcpError::Configuration(format!("reboot request task failed: {error}"))
+        })?;
+        let sent = sent?;
+        *record = marked;
+        let observed = match sent {
+            Ok(_) => Observed::Rebooting,
+            Err(error @ PanosMcpError::Api { .. }) => Observed::Ended(format!(
+                "PAN-OS refused the reboot: {error}; the image is installed, reboot the \
+                 firewall yourself"
+            )),
+            // Losing the connection is expected, but proves nothing either way.
+            Err(_) => Observed::Indeterminate,
+        };
+        Ok((observed, guard))
+    }
+
     /// Send one software request from a detached task, so a dropped call
     /// cannot lose the job ID, and mirror the saved progress into `record`.
     /// The outer error means nothing was sent.
@@ -715,6 +857,7 @@ impl PanosService {
         plan: &PanosUpgradePlan,
         cancellation: CancellationToken,
     ) -> Result<Observed> {
+        let progress = Progress::of(record.task_id.as_deref());
         let info = client
             .operational(SYSTEM_INFO_COMMAND, cancellation.clone())
             .await
@@ -722,7 +865,7 @@ impl PanosService {
         match info {
             Ok(facts) if facts.serial.as_deref() == Some(plan.serial.as_str()) => {
                 if facts.software_version.as_deref() == Some(plan.target_version.as_str()) {
-                    return Ok(Observed::Upgraded);
+                    return verify_auto_commit(client, progress.install_job(), cancellation).await;
                 }
             }
             Ok(facts) if facts.serial.is_some() => {
@@ -731,9 +874,11 @@ impl PanosService {
                 ));
             }
             Err(PanosMcpError::Cancelled) => return Err(PanosMcpError::Cancelled),
+            // A firewall that is restarting does not answer.
+            _ if matches!(progress, Progress::Reboot(_)) => return Ok(Observed::Rebooting),
             _ => return Ok(Observed::Indeterminate),
         }
-        match Progress::of(record.task_id.as_deref()) {
+        match progress {
             Progress::Download(Some(job_id)) => {
                 follow_download(client, job_id, &plan.target_version, cancellation).await
             }
@@ -743,6 +888,8 @@ impl PanosService {
             Progress::Install(Some(job_id)) => follow_install(client, job_id, cancellation).await,
             Progress::Install(None) => Ok(Observed::Indeterminate),
             Progress::Installed(_) => Ok(Observed::Installed),
+            // Still on the old version: the reboot may be pending or lost.
+            Progress::Reboot(_) => Ok(Observed::Indeterminate),
         }
     }
 
@@ -776,12 +923,21 @@ impl PanosService {
                 record.task_id = Some(finished);
                 (
                     "installed",
-                    Some(
-                        "this server does not reboot yet; reboot the firewall, then call \
-                         again with the same plan_id",
-                    ),
+                    Some("call again with the same plan_id to reboot the firewall"),
                 )
             }
+            Observed::RebootWithheld(reason) => ("installed", Some(reason)),
+            Observed::Rebooting => (
+                "rebooting",
+                Some("the firewall is restarting; call again with the same plan_id to verify it"),
+            ),
+            Observed::Verifying => (
+                "verifying",
+                Some(
+                    "the firewall runs the target, but its auto-commit job is not finished; \
+                     call again with the same plan_id",
+                ),
+            ),
             Observed::Upgraded => {
                 record.task_id = Some(finished);
                 record.state = ChangeSetState::Applied;
@@ -791,7 +947,7 @@ impl PanosService {
                 "indeterminate",
                 Some(
                     "the state is unknown; call again with the same plan_id to re-read it. \
-                     Nothing is downloaded or installed a second time",
+                     Nothing is downloaded, installed or rebooted a second time",
                 ),
             ),
             Observed::Failed(reason) => {
@@ -799,18 +955,13 @@ impl PanosService {
                     Progress::Download(_) => "download",
                     _ => "install",
                 };
-                record.state = ChangeSetState::Failed;
-                self.mutations
-                    .update_change_set(record)
-                    .await
-                    .map_err(coord_error)?;
-                let error = refuse(format!(
+                let reason = format!(
                     "{step} failed: {reason}{}; do not reboot, make a new plan to retry",
                     job_id.map(|id| format!(" (job {id})")).unwrap_or_default()
-                ));
-                audit.fail(&error);
-                return Err(error);
+                );
+                return Err(self.end_plan(record, audit, reason).await?);
             }
+            Observed::Ended(reason) => return Err(self.end_plan(record, audit, reason).await?),
         };
         audit.meta("status", status);
         if record.state != stored.state || record.task_id != stored.task_id {
@@ -828,6 +979,23 @@ impl PanosService {
             job_id,
             details: details.map(str::to_owned),
         })
+    }
+
+    /// Save a plan as failed and return the error that says why.
+    async fn end_plan(
+        &self,
+        mut record: ChangeSetRecord,
+        mut audit: AuditScope,
+        reason: String,
+    ) -> Result<PanosMcpError> {
+        record.state = ChangeSetState::Failed;
+        self.mutations
+            .update_change_set(record)
+            .await
+            .map_err(coord_error)?;
+        let error = refuse(reason);
+        audit.fail(&error);
+        Ok(error)
     }
 
     async fn upgrade_record(&self, plan_id: &str, device: &str) -> Result<ChangeSetRecord> {
@@ -885,6 +1053,7 @@ pub async fn abandon_persisted_upgrade(
             Progress::Download(_) => "download",
             Progress::Install(_) => "install",
             Progress::Installed(_) => "installed",
+            Progress::Reboot(_) => "reboot",
         };
         audit.meta("step", step);
         if let Some(job_id) = plan.job_id {
@@ -981,6 +1150,35 @@ async fn follow_install(
             Err(_) => Observed::Indeterminate,
         },
     )
+}
+
+fn reboot_window_open(approved_at_unix: u64, now: u64) -> bool {
+    now.saturating_sub(approved_at_unix) < REBOOT_WINDOW_SECS
+}
+
+/// Decide whether a device already on the target is ready: its auto-commit job,
+/// newer than the install, must have succeeded.
+async fn verify_auto_commit(
+    client: &PanosClient,
+    install_job: Option<u64>,
+    cancellation: CancellationToken,
+) -> Result<Observed> {
+    let job = client
+        .operational(ALL_JOBS_COMMAND, cancellation)
+        .await
+        .and_then(|response| parse_auto_commit(&response, install_job));
+    Ok(match job {
+        Ok(Some((_, status))) if status.is_finished() && status.result.as_deref() == Some("OK") => {
+            Observed::Upgraded
+        }
+        Ok(Some((id, status))) if status.is_finished() => Observed::Ended(format!(
+            "the firewall runs the target version, but auto-commit job {id} failed: {}; check \
+             the firewall",
+            status.details.as_deref().unwrap_or("no details")
+        )),
+        Err(PanosMcpError::Cancelled) => return Err(PanosMcpError::Cancelled),
+        _ => Observed::Verifying,
+    })
 }
 
 /// Read what an upgrade depends on and refuse if the device cannot take one.
@@ -1174,5 +1372,17 @@ fn upgrade_audit(
     match ctx {
         Some(ctx) => AuditScope::from_caller(ctx, tool, action, devices),
         None => AuditScope::stdio(tool, action, devices),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reboot_needs_an_approval_less_than_four_hours_old() {
+        assert!(reboot_window_open(1_000, 1_000));
+        assert!(reboot_window_open(1_000, 1_000 + 4 * 3600 - 1));
+        assert!(!reboot_window_open(1_000, 1_000 + 4 * 3600));
     }
 }

@@ -1,4 +1,4 @@
-//! Upgrade planning, approval, download and install against a mock PAN-OS device.
+//! Upgrade planning, approval and apply against a mock PAN-OS device.
 
 use axum::{
     Router,
@@ -31,6 +31,7 @@ use tokio_util::sync::CancellationToken;
 const CHECK: &str = "<request><system><software><check></check></software></system></request>";
 const DOWNLOAD: &str = "<request><system><software><download><version>11.1.4</version></download></software></system></request>";
 const INSTALL: &str = "<request><system><software><install><version>11.1.4</version></install></software></system></request>";
+const RESTART: &str = "<request><restart><system></system></restart></request>";
 
 struct TestEnvironment;
 
@@ -64,6 +65,13 @@ struct Download {
     install_job: &'static str,
     /// The device runs the target, as after a reboot.
     rebooted: bool,
+    /// Same values as `submit`, for the reboot.
+    restart: &'static str,
+    /// Nothing is answered, as while restarting.
+    down: bool,
+    /// The auto-commit job of a rebooted device: `ok`, `running`, `failed` or
+    /// `none` when only the previous boot's is listed.
+    auto_commit: &'static str,
 }
 
 impl Default for Device {
@@ -82,6 +90,9 @@ impl Default for Device {
                 install: "ok",
                 install_job: "ok",
                 rebooted: false,
+                restart: "ok",
+                down: false,
+                auto_commit: "ok",
             }),
         }
     }
@@ -103,11 +114,14 @@ async fn api(
         StatusCode::OK,
         r#"<response status="error"><msg><line>refused</line></msg></response>"#.to_owned(),
     );
-    if command == DOWNLOAD || command == INSTALL {
-        let submit = if command == DOWNLOAD {
-            download.submit
-        } else {
-            download.install
+    if download.down {
+        return lost;
+    }
+    if command == DOWNLOAD || command == INSTALL || command == RESTART {
+        let submit = match command.as_str() {
+            DOWNLOAD => download.submit,
+            INSTALL => download.install,
+            _ => download.restart,
         };
         match submit {
             "refused" => return refused,
@@ -132,6 +146,7 @@ async fn api(
         CHECK => "<sw-updates><versions><entry><version>11.1.4</version><downloaded>no</downloaded><current>no</current></entry><entry><version>11.0.6</version><downloaded>no</downloaded><current>no</current></entry><entry><version>11.1.3-xfr</version><downloaded>no</downloaded><current>no</current></entry><entry><version>11.1.2</version><downloaded>yes</downloaded><current>yes</current></entry></versions></sw-updates>".to_owned(),
         DOWNLOAD => "<job>12</job>".to_owned(),
         INSTALL => "<job>13</job>".to_owned(),
+        RESTART => "<msg>restarting</msg>".to_owned(),
         "<request><system><software><info></info></software></system></request>" => format!(
             "<sw-updates><versions><entry><version>11.1.4</version><downloaded>{}</downloaded></entry></versions></sw-updates>",
             if download.on_disk { "yes" } else { "no" }
@@ -150,7 +165,22 @@ async fn api(
             if download.replaced { "999999999999" } else { device.serial },
             if download.rebooted { "11.1.4" } else { "11.1.2" }
         ),
-        "<show><jobs><all></all></jobs></show>" => device.jobs.to_owned(),
+        "<show><jobs><all></all></jobs></show>" => {
+            // The previous boot's auto-commit stays listed.
+            let old = "<job><id>2</id><type>AutoCom</type><status>FIN</status><result>OK</result></job>";
+            let new = match download.auto_commit {
+                "ok" => "<status>FIN</status><result>OK</result>",
+                "running" => "<status>ACT</status>",
+                "failed" => "<status>FIN</status><result>FAIL</result><details><line>bad config</line></details>",
+                _ => "",
+            };
+            let new = if download.rebooted && !new.is_empty() {
+                format!("<job><id>14</id><type>AutoCom</type>{new}</job>")
+            } else {
+                String::new()
+            };
+            format!("{old}{}{new}", device.jobs)
+        }
         "<show><system><disk-space></disk-space></system></show>" => {
             "<![CDATA[Filesystem Size Used Avail Use% Mounted on\n/dev/sda8 16G 2.1G 13G 15% /opt/panrepo\n]]>".to_owned()
         }
@@ -565,7 +595,7 @@ async fn an_approved_plan_downloads_and_installs_once() {
     let done = fixture.download(&planned).await.expect("download");
     assert_eq!(done.status, "installed");
     assert_eq!(done.job_id.as_deref(), Some("13"));
-    assert_eq!(fixture.download(&planned).await.expect("repeat"), done);
+    assert_eq!(fixture.sent(RESTART), 0);
     let plan = stored(&fixture, &planned).await;
     assert_eq!(plan.state, "applying");
     assert_eq!(plan.job_id.as_deref(), Some("13"));
@@ -583,6 +613,8 @@ async fn an_approved_plan_downloads_and_installs_once() {
     assert_eq!(stored(&fixture, &planned).await.state, "applied");
     assert_eq!(fixture.sent(DOWNLOAD), 1);
     assert_eq!(fixture.sent(INSTALL), 1);
+    // The operator rebooted it, so the server never did.
+    assert_eq!(fixture.sent(RESTART), 0);
 }
 
 #[tokio::test]
@@ -760,10 +792,10 @@ async fn a_disconnect_and_restart_during_install_resume_by_job_id() {
     fixture.mock(|mock| mock.install_job = "ok");
     let done = fixture.download(&planned).await.expect("resume");
     assert_eq!(done.status, "installed");
-    // Once seen to finish, a purged job changes nothing.
+    // Once seen to finish, a purged job changes nothing: the next call reboots.
     fixture.mock(|mock| mock.install_job = "purged");
     let again = fixture.download(&planned).await.expect("again");
-    assert_eq!(again.status, "installed");
+    assert_eq!(again.status, "rebooting");
     assert_eq!(fixture.sent(DOWNLOAD), 1);
     assert_eq!(fixture.sent(INSTALL), 1);
 }
@@ -855,4 +887,125 @@ async fn an_operator_can_abandon_a_stuck_plan_offline_without_contacting_the_dev
     assert_eq!(fixture.sent(DOWNLOAD), 1);
     // The block is gone: the same principal can plan the device again.
     fixture.plan("11.1.4").await.expect("new plan");
+}
+
+/// A lab-mode fixture whose install has been seen to finish.
+async fn installed() -> (Fixture, PlanPanosUpgradeOutput) {
+    let (fixture, planned) = installable().await;
+    let done = fixture.download(&planned).await.expect("install");
+    assert_eq!(done.status, "installed");
+    assert_eq!(fixture.sent(RESTART), 0);
+    (fixture, planned)
+}
+
+impl Fixture {
+    async fn status(&self, plan: &PlanPanosUpgradeOutput) -> String {
+        self.download(plan).await.expect("apply").status
+    }
+}
+
+#[tokio::test]
+async fn the_next_call_reboots_once_and_success_waits_for_auto_commit() {
+    let (fixture, planned) = installed().await;
+    assert_eq!(fixture.status(&planned).await, "rebooting");
+    // Accepted but not yet gone down: unknown, and not sent again.
+    assert_eq!(fixture.status(&planned).await, "indeterminate");
+    fixture.mock(|mock| mock.down = true);
+    assert_eq!(fixture.status(&planned).await, "rebooting");
+
+    // The server restarts while the firewall does.
+    let fixture = fixture.restart();
+    assert_eq!(fixture.status(&planned).await, "rebooting");
+    fixture.mock(|mock| (mock.down, mock.rebooted, mock.auto_commit) = (false, true, "none"));
+    assert_eq!(fixture.status(&planned).await, "verifying");
+    fixture.mock(|mock| mock.auto_commit = "running");
+    assert_eq!(fixture.status(&planned).await, "verifying");
+    assert_eq!(stored(&fixture, &planned).await.state, "applying");
+    fixture.mock(|mock| mock.auto_commit = "ok");
+    let done = fixture.download(&planned).await.expect("upgraded");
+    assert_eq!(done.status, "upgraded");
+    assert_eq!(done.job_id.as_deref(), Some("13"));
+    assert_eq!(stored(&fixture, &planned).await.state, "applied");
+    assert_eq!(fixture.sent(RESTART), 1);
+    assert_eq!(fixture.sent(INSTALL), 1);
+}
+
+#[tokio::test]
+async fn a_disconnect_during_the_reboot_request_does_not_reboot_twice() {
+    let (fixture, planned) = installed().await;
+    fixture.mock(|mock| mock.restart = "slow");
+    tokio::time::timeout(Duration::from_millis(250), fixture.download(&planned))
+        .await
+        .expect_err("dropped");
+    tokio::time::sleep(Duration::from_millis(750)).await;
+    let fixture = fixture.restart();
+    assert_eq!(fixture.status(&planned).await, "indeterminate");
+    assert_eq!(fixture.sent(RESTART), 1);
+}
+
+#[tokio::test]
+async fn an_unanswered_reboot_is_indeterminate_and_never_resent() {
+    let (fixture, planned) = installed().await;
+    fixture.mock(|mock| mock.restart = "lost");
+    assert_eq!(fixture.status(&planned).await, "indeterminate");
+    let fixture = fixture.restart();
+    assert_eq!(fixture.status(&planned).await, "indeterminate");
+    assert_eq!(fixture.sent(RESTART), 1);
+}
+
+#[tokio::test]
+async fn a_refused_reboot_or_failed_auto_commit_ends_the_plan() {
+    for (restart, auto_commit, expected) in [
+        ("refused", "ok", "refused the reboot"),
+        ("ok", "failed", "bad config"),
+    ] {
+        let (fixture, planned) = installed().await;
+        fixture.mock(|mock| mock.restart = restart);
+        if restart == "ok" {
+            assert_eq!(fixture.status(&planned).await, "rebooting");
+            fixture.mock(|mock| (mock.rebooted, mock.auto_commit) = (true, auto_commit));
+        }
+        let error = fixture.download(&planned).await.expect_err(expected);
+        assert!(error.to_string().contains(expected), "{error}");
+        assert_eq!(stored(&fixture, &planned).await.state, "failed");
+        fixture.download(&planned).await.expect_err("spent");
+        assert_eq!(fixture.sent(RESTART), 1);
+    }
+}
+
+#[tokio::test]
+async fn nothing_reboots_after_an_unknown_install_or_a_refused_recheck() {
+    let (fixture, planned) = installable().await;
+    fixture.mock(|mock| mock.install_job = "lost");
+    assert_eq!(fixture.status(&planned).await, "indeterminate");
+    assert_eq!(fixture.status(&planned).await, "indeterminate");
+    // Seen to finish only now: this call records it, the next may reboot.
+    fixture.mock(|mock| mock.install_job = "ok");
+    assert_eq!(fixture.status(&planned).await, "installed");
+    assert_eq!(fixture.sent(RESTART), 0);
+
+    fixture.mock(|mock| mock.replaced = true);
+    fixture.download(&planned).await.expect_err("replaced");
+    assert_eq!(fixture.sent(RESTART), 0);
+}
+
+#[tokio::test]
+async fn a_lab_waiver_does_not_reboot_once_lab_mode_is_off() {
+    let (fixture, planned) = installed().await;
+    let Fixture {
+        directory,
+        device,
+        service: old,
+    } = fixture;
+    drop(old);
+    let service = service(directory.path(), false);
+    let fixture = Fixture {
+        directory,
+        device,
+        service,
+    };
+    let held = fixture.download(&planned).await.expect("held");
+    assert_eq!(held.status, "installed");
+    assert!(held.details.expect("details").contains("lab mode"));
+    assert_eq!(fixture.sent(RESTART), 0);
 }

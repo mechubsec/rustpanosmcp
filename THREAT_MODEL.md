@@ -15,8 +15,10 @@ by Panorama or Strata Cloud Manager. When a firewall is managed by a
 centralized plane, the server refuses destructive operations (commits) because
 local changes would be overwritten at the next push, and records the ownership
 in audit events so the trail does not imply durability it cannot provide.
-Multi-vsys, SSH automation, file transfer, upgrades, and OAuth authorization
-servers are outside the first release scope.
+Multi-vsys, SSH automation, file transfer, and OAuth authorization servers are
+outside the first release scope. Software upgrades of standalone firewalls
+(plan, independent approval, download, install, reboot) were added later and are
+in scope; HA pairs, Panorama rollouts, image upload and downgrade are not.
 
 ## Assets
 
@@ -118,6 +120,7 @@ data safe.
 | Log injection or payload disclosure | Misleading audit trail or config leakage | Structured fields, newline-safe encoding, hashes/fingerprints instead of payloads | 2/3 |
 | Weak local file permissions | Local secret theft or unauthorized policy change | Owner/mode checks, atomic replace, dedicated service user, read-only filesystem | 1/2/4 |
 | Dependency or build compromise | Malicious binary | Locked dependencies, audit/deny checks, Dependabot, minimal features, reproducible release work | 0/4 |
+| Unintended, unapproved or repeated software upgrade | Outage from an untimely or second reboot, or a firewall left on a bad image | Explicit-only tool scopes; digest-bound independent approval; owner-only apply; device, HA, candidate and job rechecks before each step; progress saved before each request, which is never resent; no reboot after a failed or unknown install, or 4 hours after approval; unknown outcomes reported indeterminate; success waits for auto-commit; per-step audit | 5 |
 | Insecure flag enabled accidentally | Silent security downgrade | Refusal matrix, mutually exclusive flags, startup warning, config tests | 2 |
 
 ## Phase 0 controls implemented

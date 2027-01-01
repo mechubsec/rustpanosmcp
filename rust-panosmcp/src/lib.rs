@@ -1174,10 +1174,10 @@ impl PanosMcpServer {
         )
     }
 
-    /// Apply an approved upgrade plan: download the image and install it.
+    /// Apply an approved upgrade plan: download, install, reboot and verify.
     #[tool(
         name = "apply_panos_upgrade",
-        description = "Apply your own approved upgrade plan: download the PAN-OS image and install it, checking the device against the plan before each step. Reboot is not built yet, and this same tool and token scope will cover it once it ships. Call again with the same plan_id to follow a running job, and again after rebooting the firewall; the device is asked to download and to install at most once each per plan. Returns downloading, installing, installed (reboot pending), upgraded or indeterminate. Reboots nothing"
+        description = "Apply your own approved upgrade plan: download the PAN-OS image, install it, REBOOT the firewall and verify it, checking the device against the plan before each step. Call again with the same plan_id to follow each step; the call after the one that reports installed reboots the firewall, if the approval is less than 4 hours old. The device is asked to download, install and reboot at most once each per plan. Returns downloading, installing, installed (reboot pending), rebooting, verifying (auto-commit), upgraded or indeterminate"
     )]
     async fn apply_panos_upgrade(
         &self,
