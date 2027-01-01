@@ -23,6 +23,15 @@ server and a PAN-OS admin role that may run software requests. The disk-space
 parser expects the `df` table PAN-OS prints and returns an error for any other
 shape.
 
+## Upgrade plan
+
+`plan_panos_upgrade` is covered by mock-device tests only; it has not been
+recorded against a real firewall in any release family. It needs everything the
+software check needs, and reads HA state, `check pending-changes` and
+`show jobs all`. It plans standalone firewalls only: HA pairs are refused. It
+does not check that the target is newer than the running version or reachable in
+one step, so read the PAN-OS upgrade path for the release first.
+
 ## CVE-2026-0310 version floor
 
 `gather_device_facts` compares the reported `sw-version` against the

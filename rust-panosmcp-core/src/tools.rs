@@ -32,17 +32,18 @@ const DEFAULT_OUTPUT_BYTES: usize = 512 * 1024;
 const MAX_OUTPUT_BYTES: usize = 5 * 1024 * 1024;
 const DEFAULT_OUTPUT_LINES: usize = 10_000;
 const MAX_OUTPUT_LINES: usize = 100_000;
-const SYSTEM_INFO_COMMAND: &str = "<show><system><info></info></system></show>";
-const HA_STATE_COMMAND: &str =
+pub(crate) const SYSTEM_INFO_COMMAND: &str = "<show><system><info></info></system></show>";
+pub(crate) const HA_STATE_COMMAND: &str =
     "<show><high-availability><state></state></high-availability></show>";
 const LICENSE_INFO_COMMAND: &str = "<request><license><info></info></license></request>";
 const CONTENT_INFO_COMMAND: &str =
     "<request><content><upgrade><info></info></upgrade></content></request>";
 const SOFTWARE_INFO_COMMAND: &str =
     "<request><system><software><info></info></software></system></request>";
-const SOFTWARE_CHECK_COMMAND: &str =
+pub(crate) const SOFTWARE_CHECK_COMMAND: &str =
     "<request><system><software><check></check></software></system></request>";
-const DISK_SPACE_COMMAND: &str = "<show><system><disk-space></disk-space></system></show>";
+pub(crate) const DISK_SPACE_COMMAND: &str =
+    "<show><system><disk-space></disk-space></system></show>";
 const DEFAULT_LIST_LIMIT: usize = 100;
 const MAX_LIST_LIMIT: usize = 500;
 const DEFAULT_LOG_LIMIT: u32 = 100;

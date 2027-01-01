@@ -7,6 +7,7 @@ pub mod mutation;
 pub mod observability;
 pub(crate) mod redact;
 pub mod tools;
+pub mod upgrade;
 pub mod version_advisory;
 pub mod xml;
 

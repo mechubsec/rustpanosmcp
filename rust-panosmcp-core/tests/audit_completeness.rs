@@ -28,6 +28,7 @@ use rust_panosmcp_core::{
         ListPanosRulebaseEntriesInput, PanosLogType, PanosService, QueryPanosLogsInput,
         RulebaseKind, TestPanosSecurityPolicyMatchInput,
     },
+    upgrade::PlanPanosUpgradeInput,
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -530,6 +531,17 @@ async fn all_tools_emit_audit_events() {
         .get_panos_disk_space(
             GetPanosDiskSpaceInput {
                 device: "test-fw".to_owned(),
+            },
+            None,
+            cancel.clone(),
+        )
+        .await;
+
+    let _ = service
+        .plan_panos_upgrade(
+            PlanPanosUpgradeInput {
+                device: "test-fw".to_owned(),
+                target_version: "11.1.4".to_owned(),
             },
             None,
             cancel.clone(),

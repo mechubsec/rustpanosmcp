@@ -32,6 +32,7 @@ use rust_panosmcp_core::{
         ListPanosRulebaseEntriesInput, PanosService, QueryPanosLogsInput,
         TestPanosSecurityPolicyMatchInput,
     },
+    upgrade::PlanPanosUpgradeInput,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -1109,6 +1110,31 @@ impl PanosMcpServer {
         Self::to_call_result(
             service
                 .get_panos_disk_space(input, caller.as_ref(), cancellation)
+                .await,
+        )
+    }
+
+    /// Plan a software upgrade without changing the running software.
+    #[tool(
+        name = "plan_panos_upgrade",
+        description = "Plan a PAN-OS upgrade of an authorized standalone firewall: refresh its software version list, then report current and target version, whether the image is downloaded, disk space, HA, pending changes, running jobs and a plan digest. Refused if the target is not listed or already running, HA is enabled, the candidate has uncommitted changes or a job is running. Downloads, installs and reboots nothing"
+    )]
+    async fn plan_panos_upgrade(
+        &self,
+        Parameters(input): Parameters<PlanPanosUpgradeInput>,
+        extensions: Extensions,
+        cancellation: CancellationToken,
+    ) -> std::result::Result<CallToolResult, rmcp::ErrorData> {
+        if let Some(denial) =
+            Self::authorize(&extensions, "plan_panos_upgrade", Some(&input.device))
+        {
+            return Ok(denial);
+        }
+        let service = self.runtime.snapshot().service.clone();
+        let caller = Self::caller(&extensions);
+        Self::to_call_result(
+            service
+                .plan_panos_upgrade(input, caller.as_ref(), cancellation)
                 .await,
         )
     }

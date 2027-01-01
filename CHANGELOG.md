@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `check_panos_software` refreshes the device's software version list (`request system software
   check`) and returns it. A token must name it explicitly. (#330)
 - `get_panos_disk_space` reports size, used and free space per filesystem. (#330)
+- `plan_panos_upgrade` plans a software upgrade of a standalone firewall and returns a plan digest.
+  It downloads, installs and reboots nothing. A token must name it explicitly. (#330)
 
 ## [0.19.3] - 2026-12-28
 
