@@ -507,7 +507,8 @@ async fn diff_panos_candidate_redacts_the_change_summary() {
 ///   file's own coverage table stays an accurate map of what it checks.
 /// - `get_panos_ha_state`, `get_panos_license_info`,
 ///   `get_panos_content_status`, `get_panos_software_status`,
-///   `list_panorama_device_groups`, `list_panorama_templates`: each parses
+///   `list_panorama_device_groups`, `list_panorama_templates`,
+///   `plan_panos_upgrade`: each parses
 ///   only named, non-secret fields out of the device response (status/
 ///   version/serial/date strings) into a typed struct -- none retains a raw
 ///   `ConfigEntry.xml` or free-text field, so there is no redaction call to

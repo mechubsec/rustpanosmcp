@@ -311,7 +311,7 @@ fn owned_entry(raw: &[u8], start: usize, end: usize, name: String) -> Result<Con
     Ok(ConfigEntry { name, xml, digest })
 }
 
-fn hex_digest(bytes: &[u8]) -> String {
+pub(crate) fn hex_digest(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     let mut output = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -1488,6 +1488,11 @@ struct ChildEntry {
 /// one -- keying by `name` broke on duplicate or absent names, exactly the
 /// shape a push job's `<devices>` entries have.
 fn list_child_entries(input: &[u8], parent: &[u8]) -> Result<Vec<ChildEntry>> {
+    list_child_elements(input, parent, b"entry")
+}
+
+/// [`list_child_entries`] for any element name.
+fn list_child_elements(input: &[u8], parent: &[u8], child: &[u8]) -> Result<Vec<ChildEntry>> {
     let mut reader = Reader::from_reader(input);
     reader.config_mut().trim_text(false);
     let mut stack: Vec<Vec<u8>> = Vec::new();
@@ -1501,7 +1506,7 @@ fn list_child_entries(input: &[u8], parent: &[u8]) -> Result<Vec<ChildEntry>> {
         match reader.read_event() {
             Ok(Event::Start(element)) => {
                 let name = element.name().as_ref().as_bytes().to_vec();
-                if entry_depth.is_none() && name == b"entry" && stack_ends_with(&stack, &[parent]) {
+                if entry_depth.is_none() && name == child && stack_ends_with(&stack, &[parent]) {
                     if entries.len() >= MAX_LIST_ENTRIES {
                         return Err(PanosMcpError::Xml(format!(
                             "response contains more than {MAX_LIST_ENTRIES} entries"
@@ -1517,7 +1522,7 @@ fn list_child_entries(input: &[u8], parent: &[u8]) -> Result<Vec<ChildEntry>> {
             }
             Ok(Event::Empty(element)) => {
                 if entry_depth.is_none()
-                    && element.name().as_ref().as_bytes() == b"entry"
+                    && element.name().as_ref().as_bytes() == child
                     && stack_ends_with(&stack, &[parent])
                 {
                     if entries.len() >= MAX_LIST_ENTRIES {
@@ -1554,6 +1559,26 @@ fn list_child_entries(input: &[u8], parent: &[u8]) -> Result<Vec<ChildEntry>> {
         }
     }
     Ok(entries)
+}
+
+/// Describe every job in a `show jobs all` response that has not reached `FIN`.
+///
+/// A job with no readable status counts as unfinished.
+pub(crate) fn parse_unfinished_jobs(response: &PanosResponse) -> Result<Vec<String>> {
+    let mut unfinished = Vec::new();
+    for job in list_child_elements(response.xml.as_bytes(), b"result", b"job")? {
+        if first_child_text(&job.xml, b"job", b"status")?.as_deref() == Some("FIN") {
+            continue;
+        }
+        let id = first_child_text(&job.xml, b"job", b"id")?;
+        let kind = first_child_text(&job.xml, b"job", b"type")?;
+        unfinished.push(format!(
+            "job {} ({})",
+            id.as_deref().unwrap_or("unknown"),
+            kind.as_deref().unwrap_or("unknown")
+        ));
+    }
+    Ok(unfinished)
 }
 
 /// Stable name for the documented PAN-OS XML API response code.
