@@ -46,6 +46,13 @@ const AUTH_FAILURE_CODES: [i32; 1] = [22];
 /// error code is not what a bad key produces).
 const AUTH_FAILURE_HTTP_STATUSES: [u16; 2] = [401, 403];
 
+/// The two software requests this server can make.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SoftwareVerb {
+    Download,
+    Install,
+}
+
 /// Pooled PAN-OS API client for exactly one validated inventory device.
 #[derive(Clone)]
 pub struct PanosClient {
@@ -231,11 +238,12 @@ impl PanosClient {
         .await
     }
 
-    /// Ask PAN-OS to download one software image, returning the raw job
-    /// response. The version is the only variable part and its charset
+    /// Ask PAN-OS to download or install one software image, returning the raw
+    /// job response. The version is the only free part and its charset
     /// excludes every XML metacharacter.
-    pub(crate) async fn download_software(
+    pub(crate) async fn software_request(
         &self,
+        verb: SoftwareVerb,
         version: &str,
         cancellation: CancellationToken,
     ) -> Result<PanosResponse> {
@@ -250,8 +258,12 @@ impl PanosClient {
                 reason: "not a PAN-OS version".to_owned(),
             });
         }
+        let verb = match verb {
+            SoftwareVerb::Download => "download",
+            SoftwareVerb::Install => "install",
+        };
         let command = format!(
-            "<request><system><software><download><version>{version}</version></download></software></system></request>"
+            "<request><system><software><{verb}><version>{version}</version></{verb}></software></system></request>"
         );
         self.post(
             vec![("type", "op".to_owned()), ("cmd", command)],

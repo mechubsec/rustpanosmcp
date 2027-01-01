@@ -1,16 +1,18 @@
 //! Governed PAN-OS software upgrade (issue #330). Plan, approve and the
-//! download step of apply exist: nothing here installs or reboots.
+//! download and install steps of apply exist: nothing here reboots.
 //!
 //! A plan is stored as a change-set record in the shared coordinator, so it is
 //! approved, waived and expired by the same rules as a config change set.
 //!
-//! Download progress lives in that record too. `applying` is claimed before
-//! the device is asked to download, and `task_id` holds the job ID. A record
-//! that is already `applying` is only ever followed, never submitted again.
+//! Progress lives in that record too. `applying` is claimed before the device
+//! is asked for anything, and `task_id` holds the step and its job ID (the
+//! `Progress` type reads it). A step already recorded is only ever followed, never
+//! submitted again. The plan becomes `applied` only once the device runs the
+//! target version.
 
 use crate::{
     PanosMcpError, Result,
-    client::PanosClient,
+    client::{PanosClient, SoftwareVerb},
     mutation::{
         UPGRADE_ACTION_KIND, coord_error, is_upgrade_record, new_operation_id, now_unix,
         token_approver,
@@ -35,9 +37,11 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::OwnedMutexGuard;
 use tokio_util::sync::CancellationToken;
 
-const DOWNLOAD_TOOL: &str = "apply_panos_upgrade";
-/// How long one call follows a download before reporting it as still running.
-const DOWNLOAD_WAIT: Duration = Duration::from_secs(60);
+const APPLY_TOOL: &str = "apply_panos_upgrade";
+/// How long one call follows a job before reporting it as still running.
+const JOB_WAIT: Duration = Duration::from_secs(60);
+const INSTALL_MARK: &str = "install:";
+const INSTALLED_MARK: &str = "installed:";
 const ALL_JOBS_COMMAND: &str = "<show><jobs><all></all></jobs></show>";
 const BACKUP_WARNING: &str = "Configuration reads from this server are redacted and cannot \
     serve as a backup. Before upgrading, export the configuration from the firewall itself.";
@@ -95,20 +99,56 @@ pub struct PanosUpgradeApply {
     pub device: String,
     /// Image that was asked for.
     pub target_version: String,
-    /// `downloaded`, `downloading` or `indeterminate`.
+    /// `downloading`, `installing`, `installed` (reboot pending), `upgraded`
+    /// or `indeterminate`. `downloaded` is reported only for a plan applied by
+    /// a release that stopped after the download.
     pub status: String,
-    /// PAN-OS download job, when its ID is known.
+    /// PAN-OS job of the latest step, when its ID is known.
     pub job_id: Option<String>,
-    /// What to do next, for a status other than `downloaded`.
+    /// What to do next, when there is something to do.
     pub details: Option<String>,
 }
 
-/// What the device showed about a download.
+/// What the device showed about an apply.
 enum Observed {
     Downloaded,
     Downloading,
+    Installing,
+    Installed,
+    Upgraded,
     Indeterminate,
     Failed(String),
+}
+
+/// The step a stored plan has reached, as kept in `task_id`: a bare job ID is
+/// the download, `install:<job>` the install (no job once asked for but not
+/// answered) and `installed:<job>` a finished install.
+enum Progress<'a> {
+    Download(Option<&'a str>),
+    Install(Option<&'a str>),
+    Installed(Option<&'a str>),
+}
+
+impl<'a> Progress<'a> {
+    fn of(task_id: Option<&'a str>) -> Self {
+        let job = |id: &'a str| (!id.is_empty()).then_some(id);
+        let Some(task_id) = task_id else {
+            return Self::Download(None);
+        };
+        if let Some(id) = task_id.strip_prefix(INSTALLED_MARK) {
+            return Self::Installed(job(id));
+        }
+        match task_id.strip_prefix(INSTALL_MARK) {
+            Some(id) => Self::Install(job(id)),
+            None => Self::Download(job(task_id)),
+        }
+    }
+
+    fn job_id(&self) -> Option<&'a str> {
+        match self {
+            Self::Download(id) | Self::Install(id) | Self::Installed(id) => *id,
+        }
+    }
 }
 
 /// What the device says about itself and the target image, after every
@@ -118,6 +158,13 @@ struct Inspection {
     current_version: String,
     image_downloaded: bool,
     ha: HaState,
+}
+
+impl Inspection {
+    /// Whether this is still the device, on the version, that was approved.
+    fn matches(&self, plan: &PanosUpgradePlan) -> bool {
+        self.serial == plan.serial && self.current_version == plan.current_version
+    }
 }
 
 /// A stored upgrade plan: what its digest covers and where approval stands.
@@ -137,10 +184,11 @@ pub struct PanosUpgradePlan {
     pub target_version: String,
     /// SHA-256 over owner, device, serial, current version and target version.
     pub plan_digest: String,
-    /// Planned, approved, applying (download not yet settled), applied
-    /// (downloaded), failed, expired or cancelled.
+    /// Planned, approved, applying (download or install under way, or waiting
+    /// for a reboot), applied (running the target), failed, expired or
+    /// cancelled.
     pub state: String,
-    /// PAN-OS download job, once known.
+    /// PAN-OS job of the latest step, once known.
     pub job_id: Option<String>,
     /// Independent approver, when approved by one.
     pub approver: Option<String>,
@@ -176,7 +224,9 @@ impl PanosUpgradePlan {
             target_version: field("target_version")?,
             plan_digest: record.digest.clone(),
             state: record.state.as_str().to_owned(),
-            job_id: record.task_id.clone(),
+            job_id: Progress::of(record.task_id.as_deref())
+                .job_id()
+                .map(str::to_owned),
             approver: approval.and_then(|approval| approval.approver.clone()),
             approval_waiver: approval
                 .and_then(|approval| approval.waived.as_ref())
@@ -422,9 +472,9 @@ impl PanosService {
         result
     }
 
-    /// Apply an approved plan: today, download its image or follow the download
-    /// already started for it. The device is asked to download at most once per plan.
-    /// Nothing is installed or rebooted.
+    /// Apply an approved plan: download its image and install it, or follow the
+    /// step already started. The device is asked to download and to install at
+    /// most once each per plan. Nothing is rebooted.
     pub async fn apply_panos_upgrade(
         &self,
         input: ApplyPanosUpgradeInput,
@@ -432,10 +482,10 @@ impl PanosService {
         owner: &str,
         cancellation: CancellationToken,
     ) -> Result<PanosUpgradeApply> {
-        let mut audit = upgrade_audit(ctx, DOWNLOAD_TOOL, "download", &input.device);
+        let mut audit = upgrade_audit(ctx, APPLY_TOOL, "apply", &input.device);
         audit.meta("plan_id", input.plan_id.clone());
         audit.meta("digest", input.expected_digest.clone());
-        let result = self.run_download(input, ctx, owner, cancellation).await;
+        let result = self.run_apply(input, ctx, owner, cancellation).await;
         match &result {
             Ok(download) => {
                 audit.meta("target_version", download.target_version.clone());
@@ -450,7 +500,7 @@ impl PanosService {
         result
     }
 
-    async fn run_download(
+    async fn run_apply(
         &self,
         input: ApplyPanosUpgradeInput,
         ctx: Option<&CallerContext>,
@@ -476,19 +526,28 @@ impl PanosService {
         self.expire_if_overdue(&mut record).await?;
         let plan = PanosUpgradePlan::from_record(&record)?;
 
-        let observed = match record.state {
-            ChangeSetState::Applied => Observed::Downloaded,
+        let (observed, guard) = match record.state {
+            // Applied by this release means upgraded; earlier ones stopped
+            // after the download.
+            ChangeSetState::Applied => (
+                match Progress::of(record.task_id.as_deref()) {
+                    Progress::Installed(_) => Observed::Upgraded,
+                    _ => Observed::Downloaded,
+                },
+                guard,
+            ),
             ChangeSetState::Applying => {
-                self.resume_download(&client, &record, &plan, cancellation)
-                    .await?
+                let observed = self
+                    .resume(&client, &record, &plan, cancellation.clone())
+                    .await?;
+                (observed, guard)
             }
             ChangeSetState::Approved => {
                 let mut audit = step_audit(ctx, "download-recheck", &record, &plan);
                 let checked = async {
                     let found =
                         inspect(&client, &plan.target_version, cancellation.clone()).await?;
-                    if found.serial != plan.serial || found.current_version != plan.current_version
-                    {
+                    if !found.matches(&plan) {
                         return Err(refuse(
                             "the device no longer matches the approved plan; plan again",
                         ));
@@ -512,33 +571,38 @@ impl PanosService {
                     .await
                     .map_err(coord_error)?;
                 if already_downloaded {
-                    Observed::Downloaded
+                    (Observed::Downloaded, guard)
                 } else {
-                    // Detached, so a dropped request cannot lose the job ID.
-                    let submission = tokio::spawn(submit_download(
-                        Arc::clone(&self.mutations),
-                        Arc::clone(&client),
-                        step_audit(ctx, "download-submit", &record, &plan),
-                        record.clone(),
-                        plan.target_version.clone(),
-                        guard,
-                    ));
-                    let (submitted, _guard) = submission.await.map_err(|error| {
-                        PanosMcpError::Configuration(format!("download task failed: {error}"))
-                    })?;
-                    match submitted {
+                    let (submitted, guard) = self
+                        .submit(
+                            ctx,
+                            &client,
+                            &mut record,
+                            &plan,
+                            SoftwareVerb::Download,
+                            guard,
+                        )
+                        .await?;
+                    let observed = match submitted {
                         Ok(job_id) => {
-                            record.task_id = Some(job_id.clone());
-                            follow(&client, &job_id, &plan.target_version, cancellation).await?
+                            follow_download(
+                                &client,
+                                &job_id,
+                                &plan.target_version,
+                                cancellation.clone(),
+                            )
+                            .await?
                         }
                         // PAN-OS answered with an error: no job was created.
                         Err(error @ PanosMcpError::Api { .. }) => {
                             Observed::Failed(error.to_string())
                         }
                         Err(_) => {
-                            reconcile(&client, &plan.target_version, false, cancellation).await
+                            reconcile(&client, &plan.target_version, false, cancellation.clone())
+                                .await
                         }
-                    }
+                    };
+                    (observed, guard)
                 }
             }
             _ => {
@@ -548,12 +612,100 @@ impl PanosService {
                 )));
             }
         };
-        self.settle_download(ctx, record, plan, observed).await
+        // A verified download goes on to the install under the same approval.
+        let (observed, _guard) = match observed {
+            Observed::Downloaded if record.state == ChangeSetState::Applying => {
+                self.install(ctx, &client, &mut record, &plan, guard, cancellation)
+                    .await?
+            }
+            observed => (observed, guard),
+        };
+        self.settle(ctx, record, plan, observed).await
     }
 
-    /// Follow a download that an earlier call, or an earlier run of this
-    /// server, started. Never submits.
-    async fn resume_download(
+    /// Check the device once more, then ask for the install. A refusal here
+    /// has sent nothing and leaves the plan applying, to be called again.
+    async fn install(
+        &self,
+        ctx: Option<&CallerContext>,
+        client: &Arc<PanosClient>,
+        record: &mut ChangeSetRecord,
+        plan: &PanosUpgradePlan,
+        guard: OwnedMutexGuard<()>,
+        cancellation: CancellationToken,
+    ) -> Result<(Observed, OwnedMutexGuard<()>)> {
+        let mut audit = step_audit(ctx, "install-recheck", record, plan);
+        let checked = async {
+            let found = inspect(client, &plan.target_version, cancellation.clone()).await?;
+            if cancellation.is_cancelled() {
+                return Err(PanosMcpError::Cancelled);
+            }
+            Ok(found.matches(plan))
+        }
+        .await;
+        match &checked {
+            Ok(true) => audit.succeed(),
+            Ok(false) => audit.fail(refuse("the device no longer matches the approved plan")),
+            Err(e) => audit.fail(e),
+        }
+        if !checked? {
+            let reason = "the device no longer matches the approved plan".to_owned();
+            return Ok((Observed::Failed(reason), guard));
+        }
+        let (submitted, guard) = self
+            .submit(ctx, client, record, plan, SoftwareVerb::Install, guard)
+            .await?;
+        let observed = match submitted {
+            Ok(job_id) => follow_install(client, &job_id, cancellation).await?,
+            Err(error @ PanosMcpError::Api { .. }) => Observed::Failed(error.to_string()),
+            // The request may have arrived, and nothing the device reports
+            // proves either way until it runs the target.
+            Err(_) => Observed::Indeterminate,
+        };
+        Ok((observed, guard))
+    }
+
+    /// Send one software request from a detached task, so a dropped call
+    /// cannot lose the job ID, and mirror the saved progress into `record`.
+    /// The outer error means nothing was sent.
+    async fn submit(
+        &self,
+        ctx: Option<&CallerContext>,
+        client: &Arc<PanosClient>,
+        record: &mut ChangeSetRecord,
+        plan: &PanosUpgradePlan,
+        verb: SoftwareVerb,
+        guard: OwnedMutexGuard<()>,
+    ) -> Result<(Result<String>, OwnedMutexGuard<()>)> {
+        let step = match verb {
+            SoftwareVerb::Download => "download-submit",
+            SoftwareVerb::Install => "install-submit",
+        };
+        let submission = tokio::spawn(submit_request(
+            Arc::clone(&self.mutations),
+            Arc::clone(client),
+            step_audit(ctx, step, record, plan),
+            record.clone(),
+            verb,
+            plan.target_version.clone(),
+            guard,
+        ));
+        let (sent, guard) = submission.await.map_err(|error| {
+            PanosMcpError::Configuration(format!("software request task failed: {error}"))
+        })?;
+        let submitted = sent?;
+        let mark = mark_of(verb);
+        match &submitted {
+            Ok(job_id) => record.task_id = Some(format!("{mark}{job_id}")),
+            Err(_) if verb == SoftwareVerb::Install => record.task_id = Some(mark.to_owned()),
+            Err(_) => {}
+        }
+        Ok((submitted, guard))
+    }
+
+    /// Follow the step that an earlier call, or an earlier run of this server,
+    /// started. Never submits.
+    async fn resume(
         &self,
         client: &PanosClient,
         record: &ChangeSetRecord,
@@ -565,7 +717,11 @@ impl PanosService {
             .await
             .and_then(|response| parse_device_facts(&response));
         match info {
-            Ok(facts) if facts.serial.as_deref() == Some(plan.serial.as_str()) => {}
+            Ok(facts) if facts.serial.as_deref() == Some(plan.serial.as_str()) => {
+                if facts.software_version.as_deref() == Some(plan.target_version.as_str()) {
+                    return Ok(Observed::Upgraded);
+                }
+            }
             Ok(facts) if facts.serial.is_some() => {
                 return Ok(Observed::Failed(
                     "the device behind this name is not the one in the plan".to_owned(),
@@ -574,45 +730,79 @@ impl PanosService {
             Err(PanosMcpError::Cancelled) => return Err(PanosMcpError::Cancelled),
             _ => return Ok(Observed::Indeterminate),
         }
-        match &record.task_id {
-            Some(job_id) => follow(client, job_id, &plan.target_version, cancellation).await,
-            None => Ok(reconcile(client, &plan.target_version, true, cancellation).await),
+        match Progress::of(record.task_id.as_deref()) {
+            Progress::Download(Some(job_id)) => {
+                follow_download(client, job_id, &plan.target_version, cancellation).await
+            }
+            Progress::Download(None) => {
+                Ok(reconcile(client, &plan.target_version, true, cancellation).await)
+            }
+            Progress::Install(Some(job_id)) => follow_install(client, job_id, cancellation).await,
+            Progress::Install(None) => Ok(Observed::Indeterminate),
+            Progress::Installed(_) => Ok(Observed::Installed),
         }
     }
 
-    /// Record a final outcome and report it.
-    async fn settle_download(
+    /// Save what was observed and report it.
+    async fn settle(
         &self,
         ctx: Option<&CallerContext>,
         mut record: ChangeSetRecord,
         plan: PanosUpgradePlan,
         observed: Observed,
     ) -> Result<PanosUpgradeApply> {
-        let mut audit = step_audit(ctx, "download-result", &record, &plan);
-        let job_id = record.task_id.clone();
-        let (status, details, state) = match observed {
-            Observed::Downloaded => ("downloaded", None, Some(ChangeSetState::Applied)),
+        let mut audit = step_audit(ctx, "apply-result", &record, &plan);
+        let stored = record.clone();
+        let progress = Progress::of(stored.task_id.as_deref());
+        let job_id = progress.job_id().map(str::to_owned);
+        let finished = format!("{INSTALLED_MARK}{}", job_id.as_deref().unwrap_or_default());
+        let (status, details) = match observed {
+            Observed::Downloaded => (
+                "downloaded",
+                Some("applied by an earlier release; make a new plan to install"),
+            ),
             Observed::Downloading => (
                 "downloading",
                 Some("call again with the same plan_id to keep following the job"),
-                None,
             ),
+            Observed::Installing => (
+                "installing",
+                Some("call again with the same plan_id to keep following the job"),
+            ),
+            Observed::Installed => {
+                record.task_id = Some(finished);
+                (
+                    "installed",
+                    Some(
+                        "this server does not reboot yet; reboot the firewall, then call \
+                         again with the same plan_id",
+                    ),
+                )
+            }
+            Observed::Upgraded => {
+                record.task_id = Some(finished);
+                record.state = ChangeSetState::Applied;
+                ("upgraded", None)
+            }
             Observed::Indeterminate => (
                 "indeterminate",
                 Some(
-                    "the download state is unknown; call again with the same plan_id to \
-                     re-read it. Nothing is downloaded a second time",
+                    "the state is unknown; call again with the same plan_id to re-read it. \
+                     Nothing is downloaded or installed a second time",
                 ),
-                None,
             ),
             Observed::Failed(reason) => {
+                let step = match progress {
+                    Progress::Download(_) => "download",
+                    _ => "install",
+                };
                 record.state = ChangeSetState::Failed;
                 self.mutations
                     .update_change_set(record)
                     .await
                     .map_err(coord_error)?;
                 let error = refuse(format!(
-                    "download failed: {reason}{}; make a new plan to retry",
+                    "{step} failed: {reason}{}; do not reboot, make a new plan to retry",
                     job_id.map(|id| format!(" (job {id})")).unwrap_or_default()
                 ));
                 audit.fail(&error);
@@ -620,10 +810,7 @@ impl PanosService {
             }
         };
         audit.meta("status", status);
-        if let Some(state) = state
-            && record.state != state
-        {
-            record.state = state;
+        if record.state != stored.state || record.task_id != stored.task_id {
             self.mutations
                 .update_change_set(record)
                 .await
@@ -651,23 +838,41 @@ impl PanosService {
     }
 }
 
-/// Ask for the download and save its job ID, holding the device guard until
-/// both are done.
-async fn submit_download(
+fn mark_of(verb: SoftwareVerb) -> &'static str {
+    match verb {
+        SoftwareVerb::Download => "",
+        SoftwareVerb::Install => INSTALL_MARK,
+    }
+}
+
+/// Send one software request and save its job ID, holding the device guard
+/// until both are done. The outer error means nothing was sent.
+async fn submit_request(
     mutations: Arc<ChangesetCoordinator>,
     client: Arc<PanosClient>,
     mut audit: AuditScope,
     mut record: ChangeSetRecord,
+    verb: SoftwareVerb,
     version: String,
     guard: OwnedMutexGuard<()>,
-) -> (Result<String>, OwnedMutexGuard<()>) {
+) -> (Result<Result<String>>, OwnedMutexGuard<()>) {
+    // The claim marks the download. The install needs its own mark, saved
+    // first, so that a crash from here on can never ask for it again.
+    if verb == SoftwareVerb::Install {
+        record.task_id = Some(INSTALL_MARK.to_owned());
+        if let Err(error) = mutations.update_change_set(record.clone()).await {
+            let error = coord_error(error);
+            audit.fail(&error);
+            return (Err(error), guard);
+        }
+    }
     let submitted = async {
         let response = client
-            .download_software(&version, CancellationToken::new())
+            .software_request(verb, &version, CancellationToken::new())
             .await?;
         let job_id = parse_job_id(&response)?;
         audit.meta("job_id", job_id.clone());
-        record.task_id = Some(job_id.clone());
+        record.task_id = Some(format!("{}{job_id}", mark_of(verb)));
         mutations
             .update_change_set(record)
             .await
@@ -679,7 +884,30 @@ async fn submit_download(
         Ok(_) => audit.succeed(),
         Err(e) => audit.fail(e),
     }
-    (submitted, guard)
+    (Ok(submitted), guard)
+}
+
+/// Follow a saved install job for a bounded time.
+async fn follow_install(
+    client: &PanosClient,
+    job_id: &str,
+    cancellation: CancellationToken,
+) -> Result<Observed> {
+    Ok(
+        match client.poll_job(job_id, JOB_WAIT, cancellation).await {
+            Ok(status) if status.result.as_deref() == Some("OK") => Observed::Installed,
+            Ok(status) => Observed::Failed(
+                status
+                    .details
+                    .unwrap_or_else(|| "the install job did not succeed".to_owned()),
+            ),
+            Err(PanosMcpError::Timeout {
+                operation: "poll_job",
+            }) => Observed::Installing,
+            Err(PanosMcpError::Cancelled) => return Err(PanosMcpError::Cancelled),
+            Err(_) => Observed::Indeterminate,
+        },
+    )
 }
 
 /// Read what an upgrade depends on and refuse if the device cannot take one.
@@ -798,14 +1026,14 @@ async fn reconcile(
 }
 
 /// Follow a saved download job for a bounded time.
-async fn follow(
+async fn follow_download(
     client: &PanosClient,
     job_id: &str,
     version: &str,
     cancellation: CancellationToken,
 ) -> Result<Observed> {
     let polled = client
-        .poll_job(job_id, DOWNLOAD_WAIT, cancellation.clone())
+        .poll_job(job_id, JOB_WAIT, cancellation.clone())
         .await;
     Ok(match polled {
         Ok(status) if status.result.as_deref() == Some("OK") => {
@@ -845,20 +1073,20 @@ fn approver_of(record: &ChangeSetRecord) -> String {
         .unwrap_or_default()
 }
 
-/// One audit event for one step of a download.
+/// One audit event for one step of an apply.
 fn step_audit(
     ctx: Option<&CallerContext>,
     step: &'static str,
     record: &ChangeSetRecord,
     plan: &PanosUpgradePlan,
 ) -> AuditScope {
-    let mut audit = upgrade_audit(ctx, DOWNLOAD_TOOL, step, &record.device);
+    let mut audit = upgrade_audit(ctx, APPLY_TOOL, step, &record.device);
     audit.meta("plan_id", record.id.clone());
     audit.meta("digest", record.digest.clone());
     audit.meta("target_version", plan.target_version.clone());
     audit.meta("approver", approver_of(record));
-    if let Some(job_id) = &record.task_id {
-        audit.meta("job_id", job_id.clone());
+    if let Some(job_id) = Progress::of(record.task_id.as_deref()).job_id() {
+        audit.meta("job_id", job_id.to_owned());
     }
     audit
 }
