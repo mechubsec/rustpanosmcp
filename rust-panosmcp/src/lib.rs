@@ -24,11 +24,12 @@ use rust_panosmcp_core::{
         StageConfigInput,
     },
     tools::{
-        ExecutePanosOpInput, GatherDeviceFactsInput, GetPanoramaPushStatusInput,
-        GetPanosConfigInput, GetPanosContentStatusInput, GetPanosEntryDigestInput,
-        GetPanosFeedStatusInput, GetPanosHaStateInput, GetPanosLicenseInfoInput,
-        GetPanosSoftwareStatusInput, ListPanoramaDeviceGroupsInput, ListPanoramaTemplatesInput,
-        ListPanosEntriesInput, ListPanosRulebaseEntriesInput, PanosService, QueryPanosLogsInput,
+        CheckPanosSoftwareInput, ExecutePanosOpInput, GatherDeviceFactsInput,
+        GetPanoramaPushStatusInput, GetPanosConfigInput, GetPanosContentStatusInput,
+        GetPanosDiskSpaceInput, GetPanosEntryDigestInput, GetPanosFeedStatusInput,
+        GetPanosHaStateInput, GetPanosLicenseInfoInput, GetPanosSoftwareStatusInput,
+        ListPanoramaDeviceGroupsInput, ListPanoramaTemplatesInput, ListPanosEntriesInput,
+        ListPanosRulebaseEntriesInput, PanosService, QueryPanosLogsInput,
         TestPanosSecurityPolicyMatchInput,
     },
 };
@@ -1058,6 +1059,56 @@ impl PanosMcpServer {
         Self::to_call_result(
             service
                 .get_panos_software_status(input, caller.as_ref(), cancellation)
+                .await,
+        )
+    }
+
+    /// Refresh the software version list.
+    #[tool(
+        name = "check_panos_software",
+        description = "Have an authorized device refresh its PAN-OS software version list from the update server (request system software check) and return it. Downloads and installs nothing"
+    )]
+    async fn check_panos_software(
+        &self,
+        Parameters(input): Parameters<CheckPanosSoftwareInput>,
+        extensions: Extensions,
+        cancellation: CancellationToken,
+    ) -> std::result::Result<CallToolResult, rmcp::ErrorData> {
+        if let Some(denial) =
+            Self::authorize(&extensions, "check_panos_software", Some(&input.device))
+        {
+            return Ok(denial);
+        }
+        let service = self.runtime.snapshot().service.clone();
+        let caller = Self::caller(&extensions);
+        Self::to_call_result(
+            service
+                .check_panos_software(input, caller.as_ref(), cancellation)
+                .await,
+        )
+    }
+
+    /// Read disk usage.
+    #[tool(
+        name = "get_panos_disk_space",
+        description = "Read disk size, used and free space per filesystem on an authorized device"
+    )]
+    async fn get_panos_disk_space(
+        &self,
+        Parameters(input): Parameters<GetPanosDiskSpaceInput>,
+        extensions: Extensions,
+        cancellation: CancellationToken,
+    ) -> std::result::Result<CallToolResult, rmcp::ErrorData> {
+        if let Some(denial) =
+            Self::authorize(&extensions, "get_panos_disk_space", Some(&input.device))
+        {
+            return Ok(denial);
+        }
+        let service = self.runtime.snapshot().service.clone();
+        let caller = Self::caller(&extensions);
+        Self::to_call_result(
+            service
+                .get_panos_disk_space(input, caller.as_ref(), cancellation)
                 .await,
         )
     }

@@ -29,6 +29,7 @@ pub type CallerContext = CallerCtx<MutationGrant>;
 pub const KNOWN_TOOLS: &[&str] = &[
     "apply_panos_change_set",
     "approve_panos_change_set",
+    "check_panos_software",
     "commit_panos_candidate",
     "create_panos_change_set",
     "diff_panos_candidate",
@@ -40,6 +41,7 @@ pub const KNOWN_TOOLS: &[&str] = &[
     "get_panos_change_set",
     "get_panos_config",
     "get_panos_content_status",
+    "get_panos_disk_space",
     "get_panos_entry_digest",
     "get_panos_feed_status",
     "get_panos_ha_state",
@@ -59,6 +61,7 @@ pub const KNOWN_TOOLS: &[&str] = &[
 
 /// Tools that always require an explicit token allowlist entry.
 pub const MUTATION_TOOLS: &[&str] = &[
+    "check_panos_software",
     "commit_panos_candidate",
     "apply_panos_change_set",
     "approve_panos_change_set",

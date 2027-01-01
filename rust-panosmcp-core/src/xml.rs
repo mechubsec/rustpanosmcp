@@ -447,6 +447,24 @@ pub struct SoftwareVersionEntry {
     pub latest: Option<String>,
 }
 
+/// One filesystem row of `show system disk-space`, sizes as PAN-OS prints them
+/// (`df -h` units such as `2.0G`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct DiskSpaceEntry {
+    /// Device or pseudo filesystem name.
+    pub filesystem: String,
+    /// Total size.
+    pub size: String,
+    /// Used space.
+    pub used: String,
+    /// Free space.
+    pub available: String,
+    /// Used percentage, e.g. `71%`.
+    pub use_percent: String,
+    /// Mount point; PAN-OS keeps software images under `/opt/panrepo`.
+    pub mounted_on: String,
+}
+
 /// Validate XML structure and return top-level PAN-OS response attributes.
 ///
 /// DTD declarations are rejected, raw input and depth are bounded, and the
@@ -1083,6 +1101,42 @@ pub fn parse_software_entries(response: &PanosResponse) -> Result<Vec<SoftwareVe
                 downloaded: first_element_text(xml, b"downloaded")?,
                 current: first_element_text(xml, b"current")?,
                 latest: first_element_text(xml, b"latest")?,
+            })
+        })
+        .collect()
+}
+
+/// Parse the `df` table a successful `show system disk-space` response carries.
+///
+/// Rows are read as six whitespace-separated fields rather than lines, because
+/// `df` wraps a long filesystem name onto its own line. Anything that does not
+/// fit is an error, never a partial or shifted table.
+pub fn parse_disk_space(response: &PanosResponse) -> Result<Vec<DiskSpaceEntry>> {
+    let unexpected = || PanosMcpError::Xml("unrecognized disk-space output".to_owned());
+    let text = first_element_text(response.xml.as_bytes(), b"result")?.ok_or_else(unexpected)?;
+    let (header, rows) = text.trim().split_once('\n').ok_or_else(unexpected)?;
+    if !header.starts_with("Filesystem") {
+        return Err(unexpected());
+    }
+    let fields: Vec<&str> = rows.split_whitespace().collect();
+    if fields.is_empty() || !fields.len().is_multiple_of(6) {
+        return Err(unexpected());
+    }
+    fields
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .map(|row| {
+            if !row[4].ends_with(['%', '-']) || !row[5].starts_with('/') {
+                return Err(unexpected());
+            }
+            Ok(DiskSpaceEntry {
+                filesystem: row[0].to_owned(),
+                size: row[1].to_owned(),
+                used: row[2].to_owned(),
+                available: row[3].to_owned(),
+                use_percent: row[4].to_owned(),
+                mounted_on: row[5].to_owned(),
             })
         })
         .collect()

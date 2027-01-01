@@ -20,13 +20,13 @@ use rust_panosmcp_core::{
         CreateChangeSetInput, OperationInput, OperationStatusInput, StageAction, StageConfigInput,
     },
     tools::{
-        ConfigSource, ExecutePanosOpInput, GatherDeviceFactsInput, GetPanoramaPushStatusInput,
-        GetPanosConfigInput, GetPanosContentStatusInput, GetPanosEntryDigestInput,
-        GetPanosFeedStatusInput, GetPanosHaStateInput, GetPanosLicenseInfoInput,
-        GetPanosSoftwareStatusInput, IpProtocol, ListPanoramaDeviceGroupsInput,
-        ListPanoramaTemplatesInput, ListPanosEntriesInput, ListPanosRulebaseEntriesInput,
-        PanosLogType, PanosService, QueryPanosLogsInput, RulebaseKind,
-        TestPanosSecurityPolicyMatchInput,
+        CheckPanosSoftwareInput, ConfigSource, ExecutePanosOpInput, GatherDeviceFactsInput,
+        GetPanoramaPushStatusInput, GetPanosConfigInput, GetPanosContentStatusInput,
+        GetPanosDiskSpaceInput, GetPanosEntryDigestInput, GetPanosFeedStatusInput,
+        GetPanosHaStateInput, GetPanosLicenseInfoInput, GetPanosSoftwareStatusInput, IpProtocol,
+        ListPanoramaDeviceGroupsInput, ListPanoramaTemplatesInput, ListPanosEntriesInput,
+        ListPanosRulebaseEntriesInput, PanosLogType, PanosService, QueryPanosLogsInput,
+        RulebaseKind, TestPanosSecurityPolicyMatchInput,
     },
 };
 use std::{
@@ -509,6 +509,26 @@ async fn all_tools_emit_audit_events() {
     let _ = service
         .get_panos_software_status(
             GetPanosSoftwareStatusInput {
+                device: "test-fw".to_owned(),
+            },
+            None,
+            cancel.clone(),
+        )
+        .await;
+
+    let _ = service
+        .check_panos_software(
+            CheckPanosSoftwareInput {
+                device: "test-fw".to_owned(),
+            },
+            None,
+            cancel.clone(),
+        )
+        .await;
+
+    let _ = service
+        .get_panos_disk_space(
+            GetPanosDiskSpaceInput {
                 device: "test-fw".to_owned(),
             },
             None,

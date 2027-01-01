@@ -12,11 +12,12 @@ use rust_panosmcp_core::{
     PanosMcpError,
     inventory::{Environment, Inventory},
     tools::{
-        ConfigSource, GetPanosContentStatusInput, GetPanosFeedStatusInput, GetPanosHaStateInput,
-        GetPanosLicenseInfoInput, GetPanosSoftwareStatusInput, IpProtocol,
-        ListPanosRulebaseEntriesInput, PanosLogType, PanosService, QueryPanosLogsInput,
-        RulebaseKind, TestPanosSecurityPolicyMatchInput,
+        CheckPanosSoftwareInput, ConfigSource, GetPanosContentStatusInput, GetPanosDiskSpaceInput,
+        GetPanosFeedStatusInput, GetPanosHaStateInput, GetPanosLicenseInfoInput,
+        GetPanosSoftwareStatusInput, IpProtocol, ListPanosRulebaseEntriesInput, PanosLogType,
+        PanosService, QueryPanosLogsInput, RulebaseKind, TestPanosSecurityPolicyMatchInput,
     },
+    xml::{XmlLimits, parse_disk_space, parse_panos_response},
 };
 use std::{
     collections::BTreeMap,
@@ -85,6 +86,16 @@ async fn api(
     if command.contains("<request><system><software><info>") {
         return success(
             r#"<result><sw-updates><versions><entry><version>11.0.0</version><filename>PanOS_vm-11.0.0</filename><released-on>2025/06/01</released-on><downloaded>yes</downloaded><current>yes</current><latest>yes</latest></entry></versions></sw-updates></result>"#,
+        );
+    }
+    if command == "<request><system><software><check></check></software></system></request>" {
+        return success(
+            r#"<result><sw-updates><versions><entry><version>11.0.1</version><downloaded>no</downloaded><current>no</current><latest>yes</latest></entry></versions></sw-updates></result>"#,
+        );
+    }
+    if command == "<show><system><disk-space></disk-space></system></show>" {
+        return success(
+            "<result><![CDATA[Filesystem      Size  Used Avail Use% Mounted on\n/dev/root       6.9G  4.6G  2.0G  71% /\n/dev/mapper/a-long-volume-name\n                 16G  2.1G   13G  15% /opt/panrepo\n]]></result>",
         );
     }
     if command.contains("<request><system><external-list><stats>") {
@@ -316,6 +327,46 @@ async fn content_and_software_status_report_current_version() {
         .expect("software status");
     assert_eq!(software.versions.len(), 1);
     assert_eq!(software.versions[0].version.as_deref(), Some("11.0.0"));
+}
+
+#[tokio::test]
+async fn software_check_refreshes_the_list_and_disk_space_is_reported() {
+    let (service, state) = fixture().await;
+
+    let checked = service
+        .check_panos_software(
+            CheckPanosSoftwareInput {
+                device: "test-fw".to_owned(),
+            },
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .expect("software check");
+    assert_eq!(checked.versions[0].version.as_deref(), Some("11.0.1"));
+
+    let disk = service
+        .get_panos_disk_space(
+            GetPanosDiskSpaceInput {
+                device: "test-fw".to_owned(),
+            },
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .expect("disk space");
+    assert_eq!(disk.filesystems.len(), 2);
+    assert_eq!(disk.filesystems[1].mounted_on, "/opt/panrepo");
+    assert_eq!(disk.filesystems[1].available, "13G");
+
+    // Nothing beyond the two fixed commands reached the device.
+    assert_eq!(
+        *state.commands.lock().expect("commands"),
+        [
+            "<request><system><software><check></check></software></system></request>",
+            "<show><system><disk-space></disk-space></system></show>",
+        ]
+    );
 }
 
 #[tokio::test]
@@ -871,4 +922,17 @@ async fn feed_status_reports_no_feeds_when_the_external_list_node_is_missing() {
         .await
         .expect("missing node is not an error");
     assert!(out.feeds.is_empty());
+}
+
+#[test]
+fn disk_space_refuses_output_that_is_not_a_df_table() {
+    for body in [
+        "<result/>",
+        "<result>no table here</result>",
+        "<result>Filesystem Size Used Avail Use% Mounted on\n/dev/root 6.9G 4.6G 2.0G /\n</result>",
+    ] {
+        let response =
+            parse_panos_response(success(body).as_bytes(), XmlLimits::default()).expect("envelope");
+        assert!(parse_disk_space(&response).is_err(), "{body}");
+    }
 }

@@ -14,6 +14,15 @@ support change independently; operators must confirm both before deploying.
 | PAN-OS 12.1 | yes | 12.1.5 | 12.1.5 |
 | PAN-OS 12.2 | yes | not yet recorded | not yet recorded |
 
+## Software check and disk space
+
+`check_panos_software` and `get_panos_disk_space` are covered by mock-device
+tests only; neither has been recorded against a real firewall in any release
+family. The check needs the firewall to reach the Palo Alto Networks update
+server and a PAN-OS admin role that may run software requests. The disk-space
+parser expects the `df` table PAN-OS prints and returns an error for any other
+shape.
+
 ## CVE-2026-0310 version floor
 
 `gather_device_facts` compares the reported `sw-version` against the
