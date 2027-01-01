@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to report a bug. If this is a security vulnerability, please use "Report a vulnerability" below instead — do not file it here.
+        Thanks for taking the time to report a bug. If this is a security vulnerability, please [report a vulnerability](https://github.com/mechubsec/rustpanosmcp/security/advisories/new) instead — do not file it here.
   - type: input
     id: version
     attributes:
