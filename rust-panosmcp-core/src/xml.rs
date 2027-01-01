@@ -1581,6 +1581,49 @@ pub(crate) fn parse_unfinished_jobs(response: &PanosResponse) -> Result<Vec<Stri
     Ok(unfinished)
 }
 
+/// The reply every read of a configuration node that does not exist is
+/// normalised to, so that "absent" hashes and compares the same for candidate
+/// and running.
+pub(crate) const ABSENT_NODE_XML: &str = r#"<response status="success"><result/></response>"#;
+
+/// Whether a config `get`/`show` reply says the node does not exist, as opposed
+/// to the read having failed. Only for config reads: a `set` or `delete` that
+/// answers with code 7 is not a success.
+///
+/// PAN-OS answers a `get` of an absent node with `status="success" code="7"`
+/// and an empty `<result/>`, and a `show` with a "No such node" error.
+pub(crate) fn is_absent_node_reply(raw: &[u8]) -> bool {
+    // Both replies are tiny; this keeps large ones from being parsed twice.
+    let limits = XmlLimits {
+        max_bytes: 512,
+        max_depth: 4,
+    };
+    let Ok(reply) = parse_panos_response(raw, limits) else {
+        return false;
+    };
+    match (reply.status.as_str(), reply.code) {
+        ("success", Some(7)) => has_only_empty_result(&reply.xml),
+        ("error", None | Some(7)) => reply.message.trim() == "No such node",
+        _ => false,
+    }
+}
+
+fn has_only_empty_result(xml: &str) -> bool {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    let mut elements = Vec::new();
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(element) | Event::Empty(element)) => {
+                elements.push(element.name().as_ref().as_bytes().to_vec());
+            }
+            Ok(Event::Text(_) | Event::CData(_) | Event::GeneralRef(_)) | Err(_) => return false,
+            Ok(Event::Eof) => return elements == [&b"response"[..], &b"result"[..]],
+            Ok(_) => {}
+        }
+    }
+}
+
 /// Stable name for the documented PAN-OS XML API response code.
 #[must_use]
 pub const fn panos_api_code_name(code: i32) -> &'static str {
@@ -2307,6 +2350,32 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn only_the_absent_node_replies_count_as_absent() {
+        for absent in [
+            r#"<response status="success" code="7"><result/></response>"#,
+            r#"<response status="success" code="7"><result></result></response>"#,
+            r#"<response status="error"><msg>No such node</msg></response>"#,
+            r#"<response status="error" code="7"><msg><line>No such node</line></msg></response>"#,
+        ] {
+            assert!(is_absent_node_reply(absent.as_bytes()), "{absent}");
+        }
+        for other in [
+            ABSENT_NODE_XML,
+            r#"<response status="success" code="19"><result/></response>"#,
+            r#"<response status="success" code="7"><result><address/></result></response>"#,
+            r#"<response status="success" code="7"><result>text</result></response>"#,
+            r#"<response status="success" code="7"><msg>refused</msg></response>"#,
+            r#"<response status="error" code="7"><result/></response>"#,
+            r#"<response status="error" code="7"><msg><line>Object is not present</line></msg></response>"#,
+            r#"<response status="error" code="6"><msg>No such node</msg></response>"#,
+            r#"<response status="error" code="16"><msg><line>Unauthorized</line></msg></response>"#,
+            r#"<response status="success" code="7"><result/>"#,
+        ] {
+            assert!(!is_absent_node_reply(other.as_bytes()), "{other}");
+        }
     }
 
     #[test]

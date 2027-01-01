@@ -16,7 +16,7 @@ use rust_panosmcp_core::{
         ChangeSetStatusInput, CommitDisposition, CreateChangeSetInput, OperationInput,
         OperationStatusInput, StageAction, StageConfigInput,
     },
-    tools::PanosService,
+    tools::{ConfigSource, GetPanosEntryDigestInput, ListPanosEntriesInput, PanosService},
 };
 use std::{
     collections::BTreeMap,
@@ -86,6 +86,10 @@ async fn api(
             )
         };
         tokio::time::sleep(delay).await;
+        // An empty mock string stands for a node that does not exist yet.
+        if candidate.is_empty() {
+            return r#"<response status="success" code="7"><result/></response>"#.to_owned();
+        }
         // Real PAN-OS `get` (candidate) carries `total`/`count` on `<result>`
         // and a `code` attribute on `<response>` that `show` does not (Percy
         // F1, MEC-533) -- differing deliberately from the `show` envelope
@@ -97,6 +101,9 @@ async fn api(
     }
     if request_type == Some("config") && action == Some("show") {
         let running = state.lock().expect("state").running.clone();
+        if running.is_empty() {
+            return r#"<response status="error" code="7"><msg><line>No such node</line></msg></response>"#.to_owned();
+        }
         return format!(r#"<response status="success"><result>{running}</result></response>"#);
     }
     if command == "<check><pending-changes></pending-changes></check>" {
@@ -1949,4 +1956,96 @@ async fn a_commit_cancelled_while_it_waits_for_the_device_commits_nothing() {
     assert!(committed.is_err(), "{committed:?}");
     assert!(waited < HELD_BACK / 2, "waited {waited:?}");
     assert_eq!(fixture.state.lock().expect("state").commit_requests, 0);
+}
+
+/// A fresh firewall has no node under some allowed roots. The first object
+/// there must still be plannable and appliable, and the fingerprint must
+/// follow the node in and out of existence.
+#[tokio::test]
+async fn absent_allowed_root_can_be_planned_and_changes_the_fingerprint() {
+    let _serial = AUDIT_SERIAL.lock().await;
+    let fixture = fixture(false, false).await;
+    {
+        let mut state = fixture.state.lock().expect("state");
+        state.candidate = String::new();
+        state.running = String::new();
+    }
+    let fingerprint = || async {
+        fixture
+            .service
+            .candidate_fingerprint(
+                CandidateFingerprintInput {
+                    device: "mock-fw".to_owned(),
+                },
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("fingerprint")
+            .candidate_fingerprint
+    };
+    let absent = fingerprint().await;
+    assert_eq!(fingerprint().await, absent, "absent must be stable");
+
+    // Both the `get` and the `show` shape read as empty, on both read paths.
+    for source in [ConfigSource::Candidate, ConfigSource::Running] {
+        let digest = fixture
+            .service
+            .get_panos_entry_digest(
+                GetPanosEntryDigestInput {
+                    device: "mock-fw".to_owned(),
+                    source,
+                    xpath: "/config/shared/address/entry[@name='one']".to_owned(),
+                },
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("digest of an absent entry");
+        assert!(!digest.found);
+        let list = fixture
+            .service
+            .list_panos_entries(
+                ListPanosEntriesInput {
+                    device: "mock-fw".to_owned(),
+                    source,
+                    xpath: "/config/shared/address".to_owned(),
+                    offset: None,
+                    limit: None,
+                },
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("listing an absent container");
+        assert!(list.entries.is_empty());
+    }
+
+    let staged = fixture
+        .service
+        .stage_config(
+            StageConfigInput {
+                device: "mock-fw".to_owned(),
+                expected_candidate_fingerprint: absent.clone(),
+                action: StageAction::Set,
+                xpath: "/config/shared/address".to_owned(),
+                element: Some(
+                    "<entry name=\"one\"><ip-netmask>192.0.2.1</ip-netmask></entry>".to_owned(),
+                ),
+                destructive_confirmation: None,
+                move_position: None,
+                move_destination: None,
+            },
+            "writer",
+            None,
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .expect("first object under an absent root");
+    assert_eq!(staged.before_fingerprint, absent);
+    assert_ne!(staged.candidate_fingerprint, absent);
+
+    fixture.state.lock().expect("state").candidate = String::new();
+    assert_eq!(fingerprint().await, absent, "removal must restore it");
 }

@@ -4,8 +4,9 @@ use crate::{
     PanosMcpError, Result,
     inventory::{DeviceConfig, LoadedTlsTrust, MutationPolicy},
     xml::{
-        JobStatus, PanosResponse, XmlLimits, parse_job_status, parse_panos_response,
-        parse_pending_changes, validate_job_id, validate_read_only_op_command, validate_read_xpath,
+        ABSENT_NODE_XML, JobStatus, PanosResponse, XmlLimits, is_absent_node_reply,
+        parse_job_status, parse_panos_response, parse_pending_changes, validate_job_id,
+        validate_read_only_op_command, validate_read_xpath,
     },
 };
 use futures_util::StreamExt;
@@ -136,22 +137,24 @@ impl PanosClient {
     }
 
     /// Read running (`show`) or candidate (`get`) configuration at an XPath.
+    ///
+    /// A node that does not exist is not an error: it reads as a success with
+    /// an empty `<result/>`.
     pub async fn configuration(
         &self,
         candidate: bool,
         xpath: &str,
         cancellation: CancellationToken,
     ) -> Result<PanosResponse> {
-        validate_read_xpath(xpath)?;
-        self.post(
-            vec![
-                ("type", "config".to_owned()),
-                ("action", if candidate { "get" } else { "show" }.to_owned()),
-                ("xpath", xpath.to_owned()),
-            ],
-            cancellation,
-        )
-        .await
+        let outcome = match self
+            .read_config(candidate, xpath, cancellation, false)
+            .await
+        {
+            Ok((bytes, _truncated)) => self.parse_success(&bytes),
+            Err(error) => Err(error),
+        };
+        self.record_auth_result(&outcome);
+        outcome
     }
 
     /// Like [`configuration`](Self::configuration), but for entry listing:
@@ -170,17 +173,46 @@ impl PanosClient {
         xpath: &str,
         cancellation: CancellationToken,
     ) -> Result<(Vec<u8>, bool)> {
+        self.read_config(candidate, xpath, cancellation, true).await
+    }
+
+    /// The one config `get`/`show` request, with an absent node's reply
+    /// normalised before anything reads it as an error.
+    async fn read_config(
+        &self,
+        candidate: bool,
+        xpath: &str,
+        cancellation: CancellationToken,
+        truncate: bool,
+    ) -> Result<(Vec<u8>, bool)> {
         validate_read_xpath(xpath)?;
-        self.send(
-            vec![
-                ("type", "config".to_owned()),
-                ("action", if candidate { "get" } else { "show" }.to_owned()),
-                ("xpath", xpath.to_owned()),
-            ],
-            cancellation,
-            true,
-        )
-        .await
+        let (bytes, truncated) = self
+            .send(
+                vec![
+                    ("type", "config".to_owned()),
+                    ("action", if candidate { "get" } else { "show" }.to_owned()),
+                    ("xpath", xpath.to_owned()),
+                ],
+                cancellation,
+                truncate,
+            )
+            .await?;
+        if !truncated && is_absent_node_reply(&bytes) {
+            return Ok((ABSENT_NODE_XML.as_bytes().to_vec(), false));
+        }
+        Ok((bytes, truncated))
+    }
+
+    /// Parse a complete reply and turn a PAN-OS error envelope into an error.
+    fn parse_success(&self, bytes: &[u8]) -> Result<PanosResponse> {
+        parse_panos_response(
+            bytes,
+            XmlLimits {
+                max_bytes: self.config.max_response_bytes,
+                max_depth: 64,
+            },
+        )?
+        .ensure_success(self.device_name())
     }
 
     /// Ask PAN-OS whether the dedicated admin has any uncommitted candidate
@@ -402,14 +434,7 @@ impl PanosClient {
     ) -> Result<PanosResponse> {
         let outcome = async {
             let (bytes, _truncated) = self.send(fields, cancellation, false).await?;
-            parse_panos_response(
-                &bytes,
-                XmlLimits {
-                    max_bytes: self.config.max_response_bytes,
-                    max_depth: 64,
-                },
-            )?
-            .ensure_success(self.device_name())
+            self.parse_success(&bytes)
         }
         .await;
         // `send`'s own bookkeeping only sees the transport layer, so it
