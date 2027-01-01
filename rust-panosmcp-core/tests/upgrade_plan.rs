@@ -1,4 +1,4 @@
-//! `plan_panos_upgrade` against a mock PAN-OS device.
+//! Upgrade planning and approval against a mock PAN-OS device.
 
 use axum::{
     Router,
@@ -6,11 +6,16 @@ use axum::{
     routing::post,
 };
 use rcgen::generate_simple_self_signed;
+use rust_panosmcp_auth::{ActorType, CallerContext, ScopeSet};
 use rust_panosmcp_core::{
     PanosMcpError,
     inventory::{Environment, Inventory},
+    mutation::{ApplyChangeSetInput, ApproveChangeSetInput, ChangeSetStatusInput},
     tools::PanosService,
-    upgrade::{PlanPanosUpgradeInput, PlanPanosUpgradeOutput},
+    upgrade::{
+        ApprovePanosUpgradeInput, GetPanosUpgradePlanInput, PanosUpgradePlan,
+        PlanPanosUpgradeInput, PlanPanosUpgradeOutput,
+    },
 };
 use std::{
     collections::BTreeMap,
@@ -62,7 +67,7 @@ async fn api(
         .expect("commands")
         .push(command.clone());
     let result = match command.as_str() {
-        CHECK => "<sw-updates><versions><entry><version>11.1.4</version><downloaded>no</downloaded><current>no</current></entry><entry><version>11.1.2</version><downloaded>yes</downloaded><current>yes</current></entry></versions></sw-updates>".to_owned(),
+        CHECK => "<sw-updates><versions><entry><version>11.1.4</version><downloaded>no</downloaded><current>no</current></entry><entry><version>11.0.6</version><downloaded>no</downloaded><current>no</current></entry><entry><version>11.1.3-xfr</version><downloaded>no</downloaded><current>no</current></entry><entry><version>11.1.2</version><downloaded>yes</downloaded><current>yes</current></entry></versions></sw-updates>".to_owned(),
         "<show><system><info></info></system></show>" => format!(
             "<system><hostname>fw</hostname><serial>{}</serial><sw-version>11.1.2</sw-version></system>",
             device.serial
@@ -78,10 +83,13 @@ async fn api(
     format!(r#"<response status="success"><result>{result}</result></response>"#)
 }
 
-async fn plan(
-    device: Device,
-    target: &str,
-) -> (Result<PlanPanosUpgradeOutput, PanosMcpError>, Arc<Device>) {
+struct Fixture {
+    _directory: tempfile::TempDir,
+    device: Arc<Device>,
+    service: PanosService,
+}
+
+async fn fixture(device: Device, lab_mode: bool) -> Fixture {
     let directory = tempfile::tempdir().expect("tempdir");
     let issued = generate_simple_self_signed(vec!["localhost".to_owned()]).expect("certificate");
     let cert_path = directory.path().join("ca.pem");
@@ -119,18 +127,199 @@ async fn plan(
     .expect("inventory");
     let inventory = Inventory::load_with_environment(&inventory_path, &TestEnvironment)
         .expect("load inventory");
-    let service = PanosService::new(inventory).expect("service");
-    let result = service
-        .plan_panos_upgrade(
-            PlanPanosUpgradeInput {
-                device: "test-fw".to_owned(),
-                target_version: target.to_owned(),
+    let service = PanosService::new_with_options(
+        inventory,
+        Some(&directory.path().join("mutation-state.json")),
+        lab_mode,
+        None,
+        false,
+        false,
+        None,
+    )
+    .expect("service");
+    Fixture {
+        _directory: directory,
+        device,
+        service,
+    }
+}
+
+impl Fixture {
+    async fn plan(&self, target: &str) -> Result<PlanPanosUpgradeOutput, PanosMcpError> {
+        self.service
+            .plan_panos_upgrade(
+                PlanPanosUpgradeInput {
+                    device: "test-fw".to_owned(),
+                    target_version: target.to_owned(),
+                },
+                None,
+                "planner",
+                CancellationToken::new(),
+            )
+            .await
+    }
+}
+
+async fn plan(
+    device: Device,
+    target: &str,
+) -> (Result<PlanPanosUpgradeOutput, PanosMcpError>, Arc<Device>) {
+    let fixture = fixture(device, false).await;
+    let result = fixture.plan(target).await;
+    (result, fixture.device.clone())
+}
+
+fn approval(plan: &PlanPanosUpgradeOutput) -> ApprovePanosUpgradeInput {
+    ApprovePanosUpgradeInput {
+        device: plan.device.clone(),
+        plan_id: plan.plan_id.clone(),
+        expected_digest: plan.plan_digest.clone(),
+    }
+}
+
+fn caller(name: &str, actor_type: ActorType) -> CallerContext {
+    CallerContext {
+        token_name: name.to_owned(),
+        devices: ScopeSet::Wildcard,
+        tools: ScopeSet::Wildcard,
+        grant: None,
+        provider: None,
+        provider_tier: None,
+        on_behalf_of: None,
+        actor_type,
+        oidc_subject: None,
+        verified_approver: None,
+        client_name: None,
+        model_id: None,
+        session_id: None,
+        request_id: uuid::Uuid::new_v4(),
+        verified_proposer: None,
+        oauth: None,
+        token_created_at: None,
+        token_expires_at: None,
+    }
+}
+
+async fn stored(fixture: &Fixture, plan: &PlanPanosUpgradeOutput) -> PanosUpgradePlan {
+    fixture
+        .service
+        .get_panos_upgrade_plan(
+            GetPanosUpgradePlanInput {
+                device: plan.device.clone(),
+                plan_id: plan.plan_id.clone(),
             },
+            None,
+        )
+        .await
+        .expect("stored plan")
+}
+
+#[tokio::test]
+async fn a_second_human_principal_approves_the_exact_digest() {
+    let fixture = fixture(Device::default(), false).await;
+    let planned = fixture.plan("11.1.4").await.expect("plan");
+    assert_eq!(planned.state, "planned");
+
+    // Missing approval is visible as such, and stays that way through every
+    // refused attempt.
+    let human = caller("reviewer", ActorType::Human);
+    let agent = caller("reviewer", ActorType::Agent);
+    let planner = caller("planner", ActorType::Human);
+    let mut stale = approval(&planned);
+    stale.expected_digest = format!("sha256:{}", "0".repeat(64));
+    for (input, ctx, name, expected) in [
+        (approval(&planned), &planner, "planner", "own"),
+        (approval(&planned), &agent, "reviewer", "human"),
+        (stale, &human, "reviewer", "digest"),
+    ] {
+        let error = fixture
+            .service
+            .approve_panos_upgrade(input, Some(ctx), name)
+            .await
+            .expect_err(expected)
+            .to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+    let pending = stored(&fixture, &planned).await;
+    assert_eq!(pending.state, "planned");
+    assert_eq!(pending.approver, None);
+    assert_eq!(pending.target_version, "11.1.4");
+    assert_eq!(pending.serial, "000000000001");
+
+    let approved = fixture
+        .service
+        .approve_panos_upgrade(approval(&planned), Some(&human), "reviewer")
+        .await
+        .expect("approval");
+    assert_eq!(approved.state, "approved");
+    assert_eq!(approved.approver.as_deref(), Some("reviewer"));
+    assert_eq!(approved.approval_waiver, None);
+    assert_eq!(stored(&fixture, &planned).await, approved);
+}
+
+#[tokio::test]
+async fn lab_mode_records_a_waiver_instead_of_an_approver() {
+    let fixture = fixture(Device::default(), true).await;
+    let planned = fixture.plan("11.1.4").await.expect("plan");
+    assert_eq!(planned.state, "approved");
+    assert_eq!(planned.approval_waiver.as_deref(), Some("lab-mode"));
+    let record = stored(&fixture, &planned).await;
+    assert_eq!(record.approver, None);
+    assert_eq!(record.approval_waiver.as_deref(), Some("lab-mode"));
+}
+
+#[tokio::test]
+async fn config_change_set_tools_refuse_an_upgrade_plan() {
+    let fixture = fixture(Device::default(), false).await;
+    let planned = fixture.plan("11.1.4").await.expect("plan");
+    let human = caller("reviewer", ActorType::Human);
+    let approve = fixture
+        .service
+        .approve_change_set(
+            ApproveChangeSetInput {
+                device: "test-fw".to_owned(),
+                change_set_id: planned.plan_id.clone(),
+                expected_digest: planned.plan_digest.clone(),
+            },
+            Some(&human),
+            "reviewer",
+        )
+        .await
+        .expect_err("approve")
+        .to_string();
+    let status = fixture
+        .service
+        .change_set_status(
+            ChangeSetStatusInput {
+                device: "test-fw".to_owned(),
+                change_set_id: planned.plan_id.clone(),
+            },
+            None,
+        )
+        .await
+        .expect_err("status")
+        .to_string();
+    let apply = fixture
+        .service
+        .apply_change_set(
+            ApplyChangeSetInput {
+                device: "test-fw".to_owned(),
+                change_set_id: planned.plan_id.clone(),
+                expected_digest: planned.plan_digest.clone(),
+                expected_candidate_fingerprint: planned.plan_digest.clone(),
+            },
+            None,
+            "planner",
             None,
             CancellationToken::new(),
         )
-        .await;
-    (result, device)
+        .await
+        .expect_err("apply")
+        .to_string();
+    for error in [approve, status, apply] {
+        assert!(error.contains("upgrade"), "{error}");
+    }
+    assert_eq!(stored(&fixture, &planned).await.state, "planned");
 }
 
 #[tokio::test]
@@ -183,6 +372,8 @@ async fn plan_is_refused() {
             "not in the device's software list",
         ),
         (Device::default(), "11.1.2", "already runs"),
+        (Device::default(), "11.0.6", "downgrades are not supported"),
+        (Device::default(), "11.1.3-xfr", "cannot compare"),
         (
             Device {
                 ha: "<enabled>yes</enabled>",

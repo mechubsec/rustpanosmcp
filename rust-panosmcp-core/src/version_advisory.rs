@@ -8,7 +8,7 @@
 /// that derived [`Ord`] matches PAN-OS's own release ordering (a build with
 /// no `-hN` suffix sorts before its first hotfix).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct PanosVersion {
+pub(crate) struct PanosVersion {
     major: u32,
     minor: u32,
     maintenance: u32,
@@ -21,7 +21,7 @@ impl PanosVersion {
     /// Returns `None` for anything that is not exactly `major.minor.maintenance`
     /// with an optional `-hN` hotfix suffix -- this check only ever compares
     /// versions it is fully confident it parsed correctly.
-    fn parse(raw: &str) -> Option<Self> {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
         let (base, hotfix_suffix) = match raw.split_once('-') {
             Some((base, suffix)) => (base, Some(suffix)),
             None => (raw, None),

@@ -25,12 +25,17 @@ shape.
 
 ## Upgrade plan
 
-`plan_panos_upgrade` is covered by mock-device tests only; it has not been
+`plan_panos_upgrade`, `get_panos_upgrade_plan` and `approve_panos_upgrade` are
+covered by mock-device tests only; planning has not been
 recorded against a real firewall in any release family. It needs everything the
 software check needs, and reads HA state, `check pending-changes` and
 `show jobs all`. It plans standalone firewalls only: HA pairs are refused. It
-does not check that the target is newer than the running version or reachable in
-one step, so read the PAN-OS upgrade path for the release first.
+refuses a target older than the running version, and any version that is not
+`major.minor.maintenance` with an optional `-hN` suffix. It does not check that
+the target is reachable in one step, so read the PAN-OS upgrade path first.
+
+Upgrade plans are stored in the mutation state file with the change sets. An
+older binary can read the file; it cannot apply an upgrade plan.
 
 ## CVE-2026-0310 version floor
 
