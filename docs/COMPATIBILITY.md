@@ -27,8 +27,8 @@ shape.
 
 `plan_panos_upgrade`, `get_panos_upgrade_plan`, `approve_panos_upgrade` and
 `apply_panos_upgrade` are covered by mock-device tests only; planning,
-downloading and installing have not been recorded against a real firewall in any
-release family. It needs everything the
+downloading, installing and rebooting have not been recorded against a real
+firewall in any release family. It needs everything the
 software check needs, and reads HA state, `check pending-changes` and
 `show jobs all`. It plans standalone firewalls only: HA pairs are refused. It
 refuses a target older than the running version, and any version that is not
@@ -36,15 +36,18 @@ refuses a target older than the running version, and any version that is not
 the target is reachable in one step, so read the PAN-OS upgrade path first.
 
 Upgrade plans are stored in the mutation state file with the change sets. An
-older binary can read the file; it cannot follow an installing plan, so do not
-downgrade while one is `applying`. A plan left `applying` by a release that only
+older binary can read the file; it cannot follow an installing or rebooting
+plan, so do not downgrade while one is `applying`. A plan left `applying` by a release that only
 downloaded goes on to install when it is next applied.
 
 The download follows `show jobs id` and then requires `request system software
 info` to list the image as downloaded. The install is judged by its job result
-alone, and `upgraded` by the running version after your reboot. The response
-shapes for both requests and their jobs are taken from Palo Alto's XML API documentation, not
-recorded from a device. The PAN-OS admin role must be able to run software
+alone, and `upgraded` by the running version and an `AutoCom` job in
+`show jobs all` with an ID above the install job's. That job type, and job IDs
+continuing to rise across a reboot, are assumptions not yet checked on a device;
+if they do not hold the plan stays `verifying` and never reports success early.
+The response shapes for the requests and their jobs are taken from Palo Alto's
+XML API documentation, not recorded from a device. The PAN-OS admin role must be able to run software
 requests.
 
 ## CVE-2026-0310 version floor

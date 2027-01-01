@@ -351,14 +351,17 @@ required, then use the exact offline-resolution confirmation documented in
 An upgrade plan that is `applying`, including one `apply_panos_upgrade` reports
 as `indeterminate`, never expires and stops its owner from planning the device
 again. The server never retries it. First try `apply_panos_upgrade` once more: it
-only re-reads the device or follows the saved job, and it closes the plan itself
-when the device runs the target.
+re-reads the device or follows the saved job, and it closes the plan itself
+when the device runs the target and its auto-commit job succeeded. It may also
+take the next step not yet taken, including the reboot. A plan that stays
+`verifying` may have had the auto-commit job purged from the job list.
 
 If the plan stays stuck:
 
 1. Check the firewall's jobs (`show jobs all`), software list and running
    version by hand. The command below does not, and an install that was asked
-   for may still be running or may already be waiting for a reboot.
+   for may still be running or may already be waiting for a reboot, and a reboot
+   that was asked for may still happen.
 2. Stop the server.
 3. As the service user (so the state file keeps its owner), run:
 

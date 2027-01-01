@@ -1581,6 +1581,39 @@ pub(crate) fn parse_unfinished_jobs(response: &PanosResponse) -> Result<Vec<Stri
     Ok(unfinished)
 }
 
+/// The newest auto-commit job in a `show jobs all` response whose ID is above
+/// `after`, with its ID.
+pub(crate) fn parse_auto_commit(
+    response: &PanosResponse,
+    after: Option<u64>,
+) -> Result<Option<(u64, JobStatus)>> {
+    let mut newest: Option<(u64, JobStatus)> = None;
+    for job in list_child_elements(response.xml.as_bytes(), b"result", b"job")? {
+        let text = |name: &[u8]| first_child_text(&job.xml, b"job", name);
+        if text(b"type")?.as_deref() != Some("AutoCom") {
+            continue;
+        }
+        let Some(id) = text(b"id")?.and_then(|id| id.parse::<u64>().ok()) else {
+            continue;
+        };
+        if after.is_some_and(|after| id <= after)
+            || newest.as_ref().is_some_and(|(seen, _)| id <= *seen)
+        {
+            continue;
+        }
+        newest = Some((
+            id,
+            JobStatus {
+                status: text(b"status")?,
+                result: text(b"result")?,
+                progress: None,
+                details: text(b"details")?.map(|details| mecmcp_redact::redact_text(&details)),
+            },
+        ));
+    }
+    Ok(newest)
+}
+
 /// Stable name for the documented PAN-OS XML API response code.
 #[must_use]
 pub const fn panos_api_code_name(code: i32) -> &'static str {
