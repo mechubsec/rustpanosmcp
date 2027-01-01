@@ -6,15 +6,15 @@ use crate::{
     inventory::{DeviceMetadata, Inventory},
     observability::AuditScope,
     xml::{
-        ConfigEntry, ContentVersionEntry, DeviceFacts, DeviceGroupSummary, EdlFeedKind,
-        EdlLastEvent, HaState, JobStatus, LicenseEntry, PushDeviceStatus, SoftwareVersionEntry,
-        TemplateSummary, collect_text_for_elements, edl_content_etag, op_command_tag_path,
-        panos_api_code_name, parse_content_entries, parse_device_facts, parse_edl_content,
-        parse_edl_feed_config, parse_edl_last_event, parse_edl_stats, parse_ha_state, parse_job_id,
-        parse_license_entries, parse_log_entries, parse_panorama_device_groups_op,
-        parse_panorama_templates_op, parse_push_job_status, parse_security_policy_match,
-        parse_software_entries, scan_config_entries, validate_read_only_op_command,
-        validate_read_xpath,
+        ConfigEntry, ContentVersionEntry, DeviceFacts, DeviceGroupSummary, DiskSpaceEntry,
+        EdlFeedKind, EdlLastEvent, HaState, JobStatus, LicenseEntry, PushDeviceStatus,
+        SoftwareVersionEntry, TemplateSummary, collect_text_for_elements, edl_content_etag,
+        op_command_tag_path, panos_api_code_name, parse_content_entries, parse_device_facts,
+        parse_disk_space, parse_edl_content, parse_edl_feed_config, parse_edl_last_event,
+        parse_edl_stats, parse_ha_state, parse_job_id, parse_license_entries, parse_log_entries,
+        parse_panorama_device_groups_op, parse_panorama_templates_op, parse_push_job_status,
+        parse_security_policy_match, parse_software_entries, scan_config_entries,
+        validate_read_only_op_command, validate_read_xpath,
     },
 };
 use mecmcp_policy::{
@@ -40,6 +40,9 @@ const CONTENT_INFO_COMMAND: &str =
     "<request><content><upgrade><info></info></upgrade></content></request>";
 const SOFTWARE_INFO_COMMAND: &str =
     "<request><system><software><info></info></software></system></request>";
+const SOFTWARE_CHECK_COMMAND: &str =
+    "<request><system><software><check></check></software></system></request>";
+const DISK_SPACE_COMMAND: &str = "<show><system><disk-space></disk-space></system></show>";
 const DEFAULT_LIST_LIMIT: usize = 100;
 const MAX_LIST_LIMIT: usize = 500;
 const DEFAULT_LOG_LIMIT: u32 = 100;
@@ -1244,6 +1247,83 @@ impl PanosService {
         result
     }
 
+    /// Refresh the software version list via `request system software check`
+    /// and return it. Downloads and installs nothing.
+    pub async fn check_panos_software(
+        &self,
+        input: CheckPanosSoftwareInput,
+        ctx: Option<&CallerContext>,
+        cancellation: CancellationToken,
+    ) -> Result<CheckPanosSoftwareOutput> {
+        let mut audit = match ctx {
+            Some(ctx) => AuditScope::from_caller(
+                ctx,
+                "check_panos_software",
+                "software-check",
+                vec![input.device.clone()],
+            ),
+            None => AuditScope::stdio(
+                "check_panos_software",
+                "software-check",
+                vec![input.device.clone()],
+            ),
+        };
+        let result = async {
+            let client = self.client(&input.device)?;
+            let response = client
+                .fixed_op(SOFTWARE_CHECK_COMMAND, cancellation)
+                .await?;
+            let versions = parse_software_entries(&response)?;
+            Ok(CheckPanosSoftwareOutput {
+                device: input.device,
+                versions,
+            })
+        }
+        .await;
+        match &result {
+            Ok(_) => audit.succeed(),
+            Err(e) => audit.fail(e),
+        }
+        result
+    }
+
+    /// Read disk usage per filesystem via `show system disk-space`.
+    pub async fn get_panos_disk_space(
+        &self,
+        input: GetPanosDiskSpaceInput,
+        ctx: Option<&CallerContext>,
+        cancellation: CancellationToken,
+    ) -> Result<GetPanosDiskSpaceOutput> {
+        let mut audit = match ctx {
+            Some(ctx) => AuditScope::from_caller(
+                ctx,
+                "get_panos_disk_space",
+                "disk-space",
+                vec![input.device.clone()],
+            ),
+            None => AuditScope::stdio(
+                "get_panos_disk_space",
+                "disk-space",
+                vec![input.device.clone()],
+            ),
+        };
+        let result = async {
+            let client = self.client(&input.device)?;
+            let response = client.fixed_op(DISK_SPACE_COMMAND, cancellation).await?;
+            let filesystems = parse_disk_space(&response)?;
+            Ok(GetPanosDiskSpaceOutput {
+                device: input.device,
+                filesystems,
+            })
+        }
+        .await;
+        match &result {
+            Ok(_) => audit.succeed(),
+            Err(e) => audit.fail(e),
+        }
+        result
+    }
+
     /// Test which security rule, if any, a packet description would match.
     ///
     /// Builds the `<test><security-policy-match>` command server-side from
@@ -1853,6 +1933,40 @@ pub struct GetPanosSoftwareStatusOutput {
     pub device: String,
     /// Every software version entry PAN-OS reported.
     pub versions: Vec<SoftwareVersionEntry>,
+}
+
+/// Input for `check_panos_software`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckPanosSoftwareInput {
+    /// Exact inventory device name.
+    pub device: String,
+}
+
+/// Result of `check_panos_software`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct CheckPanosSoftwareOutput {
+    /// Exact inventory device name.
+    pub device: String,
+    /// Every software version entry PAN-OS reported.
+    pub versions: Vec<SoftwareVersionEntry>,
+}
+
+/// Input for `get_panos_disk_space`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetPanosDiskSpaceInput {
+    /// Exact inventory device name.
+    pub device: String,
+}
+
+/// Result of `get_panos_disk_space`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct GetPanosDiskSpaceOutput {
+    /// Exact inventory device name.
+    pub device: String,
+    /// Every filesystem PAN-OS reported.
+    pub filesystems: Vec<DiskSpaceEntry>,
 }
 
 /// IP protocol accepted by `test_panos_security_policy_match`.

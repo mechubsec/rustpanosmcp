@@ -119,11 +119,11 @@ A client on the same machine can instead start the server over stdio with `rust-
 | `--allowed-host` and `--allowed-origin` | Host names and web origins to accept on a network |
 | `--lab-mode` | Waive the second approver. Labs only |
 
-`--tools '*'` grants the read tools except `query_panos_logs`. Name that one, and every change tool, explicitly. Manage tokens with `rust-panosmcp token list`, `rotate`, `revoke` and `set-scopes`.
+`--tools '*'` grants the read tools except `query_panos_logs` and `check_panos_software`. Name those two, and every change tool, explicitly. Manage tokens with `rust-panosmcp token list`, `rotate`, `revoke` and `set-scopes`.
 
 A change goes through `create_panos_change_set`, `approve_panos_change_set` and `apply_panos_change_set`, then validate and commit or discard. The approver must be a different token, minted with `--actor-type human`.
 
-The [reference](docs/reference.md) lists all 28 tools and covers configuration, command policy, audit logging, security, all flags and the other documents.
+The [reference](docs/reference.md) lists all 30 tools and covers configuration, command policy, audit logging, security, all flags and the other documents.
 
 ## Version history
 

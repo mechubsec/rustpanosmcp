@@ -9,7 +9,7 @@ rustpanosmcp is beta: run it in a lab, not against production firewalls.
 Beta, pre-1.0. The status of every mechub server is listed in
 [servers built on mecmcp](https://github.com/mechubsec/mecmcp/blob/main/docs/reference.md#servers-built-on-mecmcp).
 Authentication and auditing come from the shared
-[`mecmcp`](https://github.com/mechubsec/mecmcp) crates. All 28 tools are
+[`mecmcp`](https://github.com/mechubsec/mecmcp) crates. All 30 tools are
 registered on both transports. The phase-by-phase history is in
 [STATUS_HISTORY.md](STATUS_HISTORY.md); release notes are in
 [CHANGELOG.md](../CHANGELOG.md).
@@ -132,7 +132,7 @@ note describes that phase only. See also the
 
 ## MCP tools
 
-The server exposes 28 MCP tools, grouped by operation type:
+The server exposes 30 MCP tools, grouped by operation type:
 
 ### Read-only tools
 
@@ -151,6 +151,8 @@ The server exposes 28 MCP tools, grouped by operation type:
 - **`get_panos_content_status`** — Read PAN-OS content version status (version, released, downloaded, current) on an authorized device.
 - **`get_panos_feed_status`** — Read the status of mecfeedmcp EDL feeds subscribed on an authorized device (per feed: name, kind, url, valid, auth_valid, next_update, total_valid, total_ignored, total_invalid, content_etag, last_event). See [Subscribing to a mecfeedmcp feed](OPERATIONS.md#subscribing-to-a-mecfeedmcp-feed).
 - **`get_panos_software_status`** — Read PAN-OS software version status (version, released, downloaded, current, latest) on an authorized device.
+- **`get_panos_disk_space`** — Read `show system disk-space`: size, used, free, use percentage and mount point per filesystem, in `df -h` units. PAN-OS keeps software images under `/opt/panrepo`.
+- **`check_panos_software`** — Run `request system software check`, so the device fetches the current version list from the update server, and return that list. It downloads and installs nothing, but it makes the device contact the update server and rewrites its stored list, so a token must name it explicitly; `*` does not include it. It is bounded by the device's request timeout.
 - **`test_panos_security_policy_match`** — Test which PAN-OS security rule, if any, a simulated packet would match on an authorized device.
 - **`query_panos_logs`** — Fetch a bounded window of PAN-OS logs (traffic, threat, system, or config) on an authorized device; always capped, never unbounded.
 
@@ -171,8 +173,8 @@ The server exposes 28 MCP tools, grouped by operation type:
 - **`get_panos_change_set`** — Return the exact actions, digest, approval, expiry, and operation state for review or recovery.
 - **`apply_panos_change_set`** — Apply an independently approved exact change set under one endpoint/config lock, reverting partial failure.
 
-A wildcard `*` tool scope reaches 16 tools. The candidate lifecycle and change-set
-tools, and `query_panos_logs`, must be named explicitly. Panorama support is
+A wildcard `*` tool scope reaches 17 tools. The candidate lifecycle and change-set
+tools, `check_panos_software` and `query_panos_logs`, must be named explicitly. Panorama support is
 read-only visibility: no tool starts a push (commit-all).
 
 ## Configuration
