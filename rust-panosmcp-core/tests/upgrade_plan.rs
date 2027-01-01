@@ -1,8 +1,9 @@
-//! Upgrade planning and approval against a mock PAN-OS device.
+//! Upgrade planning, approval and download against a mock PAN-OS device.
 
 use axum::{
     Router,
     extract::{Form, State},
+    http::StatusCode,
     routing::post,
 };
 use rcgen::generate_simple_self_signed;
@@ -13,8 +14,8 @@ use rust_panosmcp_core::{
     mutation::{ApplyChangeSetInput, ApproveChangeSetInput, ChangeSetStatusInput},
     tools::PanosService,
     upgrade::{
-        ApprovePanosUpgradeInput, GetPanosUpgradePlanInput, PanosUpgradePlan,
-        PlanPanosUpgradeInput, PlanPanosUpgradeOutput,
+        ApplyPanosUpgradeInput, ApprovePanosUpgradeInput, GetPanosUpgradePlanInput,
+        PanosUpgradeApply, PanosUpgradePlan, PlanPanosUpgradeInput, PlanPanosUpgradeOutput,
     },
 };
 use std::{
@@ -22,10 +23,12 @@ use std::{
     fs,
     net::TcpListener,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use tokio_util::sync::CancellationToken;
 
 const CHECK: &str = "<request><system><software><check></check></software></system></request>";
+const DOWNLOAD: &str = "<request><system><software><download><version>11.1.4</version></download></software></system></request>";
 
 struct TestEnvironment;
 
@@ -42,6 +45,18 @@ struct Device {
     jobs: &'static str,
     serial: &'static str,
     commands: Mutex<Vec<String>>,
+    download: Mutex<Download>,
+}
+
+/// How the mock answers the download request and its job.
+#[derive(Clone, Copy)]
+struct Download {
+    /// `ok`, `refused` (API error), `lost` (HTTP 500) or `slow`.
+    submit: &'static str,
+    /// `ok`, `running`, `failed`, `purged` or `lost`.
+    job: &'static str,
+    on_disk: bool,
+    replaced: bool,
 }
 
 impl Default for Device {
@@ -52,6 +67,12 @@ impl Default for Device {
             jobs: "<job><id>7</id><type>Downld</type><status>FIN</status><result>OK</result></job>",
             serial: "000000000001",
             commands: Mutex::default(),
+            download: Mutex::new(Download {
+                submit: "ok",
+                job: "ok",
+                on_disk: false,
+                replaced: false,
+            }),
         }
     }
 }
@@ -59,18 +80,52 @@ impl Default for Device {
 async fn api(
     State(device): State<Arc<Device>>,
     Form(form): Form<BTreeMap<String, String>>,
-) -> String {
+) -> (StatusCode, String) {
     let command = form.get("cmd").cloned().unwrap_or_default();
     device
         .commands
         .lock()
         .expect("commands")
         .push(command.clone());
+    let download = *device.download.lock().expect("download");
+    let lost = (StatusCode::INTERNAL_SERVER_ERROR, String::new());
+    let refused = (
+        StatusCode::OK,
+        r#"<response status="error"><msg><line>refused</line></msg></response>"#.to_owned(),
+    );
+    if command == DOWNLOAD {
+        match download.submit {
+            "refused" => return refused,
+            "lost" => return lost,
+            "slow" => tokio::time::sleep(Duration::from_millis(500)).await,
+            _ => {}
+        }
+    }
+    if command == "<show><jobs><id>12</id></jobs></show>" {
+        match download.job {
+            "purged" => return refused,
+            "lost" => return lost,
+            _ => {}
+        }
+    }
     let result = match command.as_str() {
         CHECK => "<sw-updates><versions><entry><version>11.1.4</version><downloaded>no</downloaded><current>no</current></entry><entry><version>11.0.6</version><downloaded>no</downloaded><current>no</current></entry><entry><version>11.1.3-xfr</version><downloaded>no</downloaded><current>no</current></entry><entry><version>11.1.2</version><downloaded>yes</downloaded><current>yes</current></entry></versions></sw-updates>".to_owned(),
+        DOWNLOAD => "<job>12</job>".to_owned(),
+        "<request><system><software><info></info></software></system></request>" => format!(
+            "<sw-updates><versions><entry><version>11.1.4</version><downloaded>{}</downloaded></entry></versions></sw-updates>",
+            if download.on_disk { "yes" } else { "no" }
+        ),
+        "<show><jobs><id>12</id></jobs></show>" => {
+            let state = match download.job {
+                "running" => "<status>ACT</status>",
+                "failed" => "<status>FIN</status><result>FAIL</result><details><line>no space</line></details>",
+                _ => "<status>FIN</status><result>OK</result>",
+            };
+            format!("<job><id>12</id>{state}</job>")
+        }
         "<show><system><info></info></system></show>" => format!(
             "<system><hostname>fw</hostname><serial>{}</serial><sw-version>11.1.2</sw-version></system>",
-            device.serial
+            if download.replaced { "999999999999" } else { device.serial }
         ),
         "<show><jobs><all></all></jobs></show>" => device.jobs.to_owned(),
         "<show><system><disk-space></disk-space></system></show>" => {
@@ -80,11 +135,14 @@ async fn api(
         other if other.contains("<high-availability>") => device.ha.to_owned(),
         other => panic!("unexpected command {other}"),
     };
-    format!(r#"<response status="success"><result>{result}</result></response>"#)
+    (
+        StatusCode::OK,
+        format!(r#"<response status="success"><result>{result}</result></response>"#),
+    )
 }
 
 struct Fixture {
-    _directory: tempfile::TempDir,
+    directory: tempfile::TempDir,
     device: Arc<Device>,
     service: PanosService,
 }
@@ -125,23 +183,28 @@ async fn fixture(device: Device, lab_mode: bool) -> Fixture {
         ),
     )
     .expect("inventory");
-    let inventory = Inventory::load_with_environment(&inventory_path, &TestEnvironment)
-        .expect("load inventory");
-    let service = PanosService::new_with_options(
+    let service = service(directory.path(), lab_mode);
+    Fixture {
+        directory,
+        device,
+        service,
+    }
+}
+
+fn service(directory: &std::path::Path, lab_mode: bool) -> PanosService {
+    let inventory =
+        Inventory::load_with_environment(directory.join("devices.json"), &TestEnvironment)
+            .expect("load inventory");
+    PanosService::new_with_options(
         inventory,
-        Some(&directory.path().join("mutation-state.json")),
+        Some(&directory.join("mutation-state.json")),
         lab_mode,
         None,
         false,
         false,
         None,
     )
-    .expect("service");
-    Fixture {
-        _directory: directory,
-        device,
-        service,
-    }
+    .expect("service")
 }
 
 impl Fixture {
@@ -411,5 +474,206 @@ async fn plan_is_refused() {
         let (result, _) = plan(device, target).await;
         let error = result.expect_err(expected).to_string();
         assert!(error.contains(expected), "{error}");
+    }
+}
+
+/// A lab-mode fixture, whose plan is approved on creation.
+async fn approved() -> (Fixture, PlanPanosUpgradeOutput) {
+    let fixture = fixture(Device::default(), true).await;
+    let planned = fixture.plan("11.1.4").await.expect("plan");
+    (fixture, planned)
+}
+
+fn download_input(plan: &PlanPanosUpgradeOutput) -> ApplyPanosUpgradeInput {
+    ApplyPanosUpgradeInput {
+        device: plan.device.clone(),
+        plan_id: plan.plan_id.clone(),
+        expected_digest: plan.plan_digest.clone(),
+    }
+}
+
+impl Fixture {
+    fn mock(&self, change: impl FnOnce(&mut Download)) {
+        change(&mut self.device.download.lock().expect("download"));
+    }
+
+    fn sent(&self, command: &str) -> usize {
+        let commands = self.device.commands.lock().expect("commands");
+        commands.iter().filter(|sent| *sent == command).count()
+    }
+
+    async fn download(
+        &self,
+        plan: &PlanPanosUpgradeOutput,
+    ) -> Result<PanosUpgradeApply, PanosMcpError> {
+        self.service
+            .apply_panos_upgrade(
+                download_input(plan),
+                None,
+                "planner",
+                CancellationToken::new(),
+            )
+            .await
+    }
+
+    /// Stop the server and start it again on the same state file.
+    fn restart(self) -> Self {
+        let Self {
+            directory,
+            device,
+            service: old,
+        } = self;
+        drop(old);
+        let service = service(directory.path(), true);
+        Self {
+            directory,
+            device,
+            service,
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_approved_plan_downloads_once() {
+    let (fixture, planned) = approved().await;
+    // The image appears when the job is done.
+    fixture.mock(|mock| mock.on_disk = true);
+    // The recheck reads the refreshed list, which still says "no".
+    let done = fixture.download(&planned).await.expect("download");
+    assert_eq!(done.status, "downloaded");
+    assert_eq!(done.job_id.as_deref(), Some("12"));
+    assert_eq!(fixture.download(&planned).await.expect("repeat"), done);
+    let plan = stored(&fixture, &planned).await;
+    assert_eq!(plan.state, "applied");
+    assert_eq!(plan.job_id.as_deref(), Some("12"));
+    assert_eq!(fixture.sent(DOWNLOAD), 1);
+}
+
+#[tokio::test]
+async fn download_needs_the_owners_approved_and_current_plan() {
+    let fixture = fixture(Device::default(), false).await;
+    let planned = fixture.plan("11.1.4").await.expect("plan");
+    let unapproved = fixture.download(&planned).await.expect_err("unapproved");
+    assert!(unapproved.to_string().contains("approved"), "{unapproved}");
+
+    let human = caller("reviewer", ActorType::Human);
+    fixture
+        .service
+        .approve_panos_upgrade(approval(&planned), Some(&human), "reviewer")
+        .await
+        .expect("approval");
+    let mut stale = download_input(&planned);
+    stale.expected_digest = format!("sha256:{}", "0".repeat(64));
+    for (input, owner, expected) in [
+        (download_input(&planned), "reviewer", "made the plan"),
+        (stale, "planner", "digest"),
+    ] {
+        let error = fixture
+            .service
+            .apply_panos_upgrade(input, None, owner, CancellationToken::new())
+            .await
+            .expect_err(expected)
+            .to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+    fixture.mock(|mock| mock.replaced = true);
+    let moved = fixture.download(&planned).await.expect_err("moved");
+    assert!(moved.to_string().contains("no longer matches"), "{moved}");
+    // A refused recheck spends nothing.
+    assert_eq!(stored(&fixture, &planned).await.state, "approved");
+    assert_eq!(fixture.sent(DOWNLOAD), 0);
+}
+
+#[tokio::test]
+async fn a_failed_download_ends_the_plan() {
+    for (submit, job, expected) in [("ok", "failed", "no space"), ("refused", "ok", "refused")] {
+        let (fixture, planned) = approved().await;
+        fixture.mock(|mock| (mock.submit, mock.job) = (submit, job));
+        let error = fixture.download(&planned).await.expect_err(expected);
+        assert!(error.to_string().contains(expected), "{error}");
+        assert_eq!(stored(&fixture, &planned).await.state, "failed");
+        let retry = fixture.download(&planned).await.expect_err("retry");
+        assert!(retry.to_string().contains("failed"), "{retry}");
+        assert_eq!(fixture.sent(DOWNLOAD), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_dropped_request_and_a_restart_resume_by_job_id() {
+    let (fixture, planned) = approved().await;
+    fixture.mock(|mock| (mock.submit, mock.job) = ("slow", "running"));
+    // The client goes away while PAN-OS is still answering the submission.
+    tokio::time::timeout(Duration::from_millis(250), fixture.download(&planned))
+        .await
+        .expect_err("dropped");
+    assert_eq!(fixture.sent(DOWNLOAD), 1);
+    tokio::time::sleep(Duration::from_millis(750)).await;
+    assert_eq!(
+        stored(&fixture, &planned).await.job_id.as_deref(),
+        Some("12")
+    );
+
+    let fixture = fixture.restart();
+    assert_eq!(stored(&fixture, &planned).await.state, "applying");
+    fixture.mock(|mock| (mock.job, mock.on_disk) = ("ok", true));
+    let done = fixture.download(&planned).await.expect("resume");
+    assert_eq!(done.status, "downloaded");
+    assert_eq!(fixture.sent(DOWNLOAD), 1);
+}
+
+#[tokio::test]
+async fn cancelling_while_following_keeps_the_job() {
+    let (fixture, planned) = approved().await;
+    fixture.mock(|mock| mock.job = "running");
+    let cancellation = CancellationToken::new();
+    let call = fixture.service.apply_panos_upgrade(
+        download_input(&planned),
+        None,
+        "planner",
+        cancellation.clone(),
+    );
+    let cancel = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        cancellation.cancel();
+    };
+    let (result, ()) = tokio::join!(call, cancel);
+    assert!(
+        matches!(result, Err(PanosMcpError::Cancelled)),
+        "{result:?}"
+    );
+
+    // A job that cannot be read is unknown, not failed.
+    fixture.mock(|mock| mock.job = "lost");
+    let unknown = fixture.download(&planned).await.expect("unknown");
+    assert_eq!(unknown.status, "indeterminate");
+    assert_eq!(unknown.job_id.as_deref(), Some("12"));
+
+    // A purged job is settled from what is on disk.
+    fixture.mock(|mock| (mock.job, mock.on_disk) = ("purged", true));
+    let done = fixture.download(&planned).await.expect("settled");
+    assert_eq!(done.status, "downloaded");
+    assert_eq!(fixture.sent(DOWNLOAD), 1);
+}
+
+#[tokio::test]
+async fn a_lost_submission_is_indeterminate_and_never_resent() {
+    for arrived in [true, false] {
+        let (fixture, planned) = approved().await;
+        fixture.mock(|mock| mock.submit = "lost");
+        let unknown = fixture.download(&planned).await.expect("unknown");
+        assert_eq!(unknown.status, "indeterminate");
+        assert_eq!(unknown.job_id, None);
+        assert_eq!(stored(&fixture, &planned).await.state, "applying");
+
+        let fixture = fixture.restart();
+        fixture.mock(|mock| mock.on_disk = arrived);
+        let retry = fixture.download(&planned).await;
+        if arrived {
+            assert_eq!(retry.expect("arrived").status, "downloaded");
+        } else {
+            let error = retry.expect_err("never arrived").to_string();
+            assert!(error.contains("not on the device"), "{error}");
+        }
+        assert_eq!(fixture.sent(DOWNLOAD), 1);
     }
 }

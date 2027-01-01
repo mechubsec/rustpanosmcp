@@ -25,9 +25,9 @@ shape.
 
 ## Upgrade plan
 
-`plan_panos_upgrade`, `get_panos_upgrade_plan` and `approve_panos_upgrade` are
-covered by mock-device tests only; planning has not been
-recorded against a real firewall in any release family. It needs everything the
+`plan_panos_upgrade`, `get_panos_upgrade_plan`, `approve_panos_upgrade` and
+`apply_panos_upgrade` are covered by mock-device tests only; neither planning
+nor downloading has been recorded against a real firewall in any release family. It needs everything the
 software check needs, and reads HA state, `check pending-changes` and
 `show jobs all`. It plans standalone firewalls only: HA pairs are refused. It
 refuses a target older than the running version, and any version that is not
@@ -35,7 +35,13 @@ refuses a target older than the running version, and any version that is not
 the target is reachable in one step, so read the PAN-OS upgrade path first.
 
 Upgrade plans are stored in the mutation state file with the change sets. An
-older binary can read the file; it cannot apply an upgrade plan.
+older binary can read the file; it cannot apply or follow an upgrade plan.
+
+The download follows `show jobs id` and then requires `request system software
+info` to list the image as downloaded. The response shapes for the download
+request and its job are taken from Palo Alto's XML API documentation, not
+recorded from a device. The PAN-OS admin role must be able to run software
+requests.
 
 ## CVE-2026-0310 version floor
 

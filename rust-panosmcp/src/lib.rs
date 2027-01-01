@@ -32,7 +32,10 @@ use rust_panosmcp_core::{
         ListPanosRulebaseEntriesInput, PanosService, QueryPanosLogsInput,
         TestPanosSecurityPolicyMatchInput,
     },
-    upgrade::{ApprovePanosUpgradeInput, GetPanosUpgradePlanInput, PlanPanosUpgradeInput},
+    upgrade::{
+        ApplyPanosUpgradeInput, ApprovePanosUpgradeInput, GetPanosUpgradePlanInput,
+        PlanPanosUpgradeInput,
+    },
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -1167,6 +1170,35 @@ impl PanosMcpServer {
         Self::to_call_result(
             service
                 .approve_panos_upgrade(input, caller.as_ref(), &principal)
+                .await,
+        )
+    }
+
+    /// Apply an approved upgrade plan, which today means downloading its image.
+    #[tool(
+        name = "apply_panos_upgrade",
+        description = "Apply your own approved upgrade plan. Today this only downloads the PAN-OS image, after checking the plan against the device again; install and reboot are not built yet, and this same tool and token scope will cover them once they ship. Call again with the same plan_id to follow a running download; the device is asked to download at most once per plan. Returns downloaded, downloading or indeterminate. Installs and reboots nothing"
+    )]
+    async fn apply_panos_upgrade(
+        &self,
+        Parameters(input): Parameters<ApplyPanosUpgradeInput>,
+        extensions: Extensions,
+        cancellation: CancellationToken,
+    ) -> std::result::Result<CallToolResult, rmcp::ErrorData> {
+        if let Some(denial) =
+            Self::authorize(&extensions, "apply_panos_upgrade", Some(&input.device))
+        {
+            return Ok(denial);
+        }
+        let principal = match Self::mutation_principal(&extensions) {
+            Ok(principal) => principal,
+            Err(denial) => return Ok(denial),
+        };
+        let service = self.runtime.snapshot().service.clone();
+        let caller = Self::caller(&extensions);
+        Self::to_call_result(
+            service
+                .apply_panos_upgrade(input, caller.as_ref(), &principal, cancellation)
                 .await,
         )
     }

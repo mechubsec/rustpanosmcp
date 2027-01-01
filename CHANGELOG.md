@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `approve_panos_upgrade` lets a second principal approve the exact digest of an upgrade plan, and
   `get_panos_upgrade_plan` reads it. `--lab-mode` records a waiver instead. Both must be named
   explicitly. (#330)
+- `apply_panos_upgrade` applies an approved upgrade plan. Today it only downloads the image, after
+  checking the plan against the device again. Its token scope will also cover install and reboot
+  once they ship. The job ID is saved, so a repeat call after a disconnect or restart
+  follows the same job and never downloads twice. It installs and reboots nothing. A token must
+  name it explicitly. (#330)
 
 ### Changed
 
